@@ -16,8 +16,10 @@ def test_healthz_reports_db(monkeypatch, tmp_path):
 
     with TestClient(app) as client:
         resp = client.get("/healthz")
+        live = client.get("/livez")
     get_settings.cache_clear()
     assert resp.status_code == 200 and resp.json() == {"status": "ok", "db": True}
+    assert live.status_code == 200 and live.json() == {"status": "ok"}
 
 
 def test_neon_url_is_normalised_for_asyncpg():

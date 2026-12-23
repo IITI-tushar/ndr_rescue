@@ -5,7 +5,7 @@ services:
     runtime: docker
     plan: free
     region: singapore          # same region as the Neon project (ap-southeast-1)
-    healthCheckPath: /healthz
+    healthCheckPath: /livez   # no DB access, so Neon can sleep
     autoDeploy: true
     envVars:
       - key: DATABASE_URL

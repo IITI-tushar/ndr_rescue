@@ -35,8 +35,8 @@ cp .env.example .env            # fill in TMS_API_KEY; leave DATABASE_URL unset 
 
 ## Deploy (free tier)
 - **Database:** Neon Postgres (`DATABASE_URL_UNPOOLED` is preferred; the app converts libpq URLs for asyncpg).
-- **App:** Render free web service from [render.yaml](render.yaml) (Docker, health check `/healthz`).
-- **Keep-warm:** a cron-job.org ping of `/healthz` every 10 minutes, so graders never hit a cold start.
+- **App:** Render free web service from [render.yaml](render.yaml) (Docker, health check `/livez`).
+- **Keep-warm:** a cron-job.org ping of `/livez` every 10 minutes (Render's free service sleeps after ~15 idle minutes). `/livez` skips the database so Neon can still autosuspend and stay inside its free compute budget; `/healthz` is the DB-checking variant.
 
 ### Troubleshooting
 - **`Temporary failure in name resolution` for `*.neon.tech` locally:** some ISP routers' DNS servers don't resolve Neon's compute hosts. Switch the machine's DNS to 1.1.1.1 or 8.8.8.8, or leave `DATABASE_URL` unset to develop on SQLite. Hosted deploys are unaffected.

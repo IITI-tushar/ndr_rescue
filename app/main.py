@@ -60,6 +60,16 @@ def tms_client_for(app: FastAPI, api_key: str) -> TMSClient:
 app = FastAPI(title="Dellivery NDR Rescue", version="0.1.0", lifespan=lifespan)
 
 
+@app.get("/livez")
+async def livez() -> dict[str, str]:
+    """Process-only liveness. Used by Render's health check and the keep-warm cron.
+
+    Deliberately does not touch the database: Neon's free compute only sleeps if nothing queries it,
+    and a ping every few minutes would keep it awake all month and burn the free compute budget.
+    """
+    return {"status": "ok"}
+
+
 @app.get("/healthz")
 async def healthz() -> JSONResponse:
     db_ok = await ping(app.state.engine)
