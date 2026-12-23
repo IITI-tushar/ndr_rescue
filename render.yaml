@@ -1,0 +1,28 @@
+# Render Blueprint: free Docker web service. Secrets are entered in the Render dashboard (sync: false).
+services:
+  - type: web
+    name: ndr-rescue
+    runtime: docker
+    plan: free
+    region: singapore          # same region as the Neon project (ap-southeast-1)
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_UNPOOLED
+        sync: false
+      - key: TMS_BASE_URL
+        value: https://d2fx6o52qv8n2b.cloudfront.net
+      - key: TMS_API_KEY
+        sync: false
+      - key: APP_SECRET
+        generateValue: true
+      - key: OPS_PASSWORD
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: EVAL_HOOKS_ENABLED
+        value: "true"
+      - key: LOG_LEVEL
+        value: INFO

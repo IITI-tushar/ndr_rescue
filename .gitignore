@@ -1,0 +1,21 @@
+# secrets
+.env
+.env.*
+!.env.example
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.db
+*.sqlite3
+# node (Neon CLI config deps)
+node_modules/
+# local data / outputs
+pack/
+evals/out/
+
+# private planning notes (kept local)
+plan.md
+plan.sonnet.md
