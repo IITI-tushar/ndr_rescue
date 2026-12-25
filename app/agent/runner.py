@@ -9,7 +9,9 @@ harness uses it directly against FakeTMS.
 
 from __future__ import annotations
 
+import copy
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -17,6 +19,7 @@ from typing import Any
 from app.agent import engine
 from app.agent.engine import Action, Ctx, Decision
 from app.agent.lang import opener_language
+from app.agent.llm import apply_label
 from app.agent.nlu import parse
 from app.agent.templates import render
 from app.tms import TMSClient, TMSClientError, TMSError, TMSWriteUnknown
@@ -85,15 +88,31 @@ def start_turn(ctx: Ctx) -> TurnResult:
     return TurnResult(texts=texts, keys=keys, events=list(d.events), lang=d.lang)
 
 
-async def run_turn(ctx: Ctx, tms: TMSClient, awb: str, ndr_id: str, text: str) -> TurnResult:
+# Given the raw text and the context, return a validated label dict (see app.agent.llm) or None.
+Classifier = Callable[[str, Ctx], Awaitable[dict[str, Any] | None]]
+
+
+async def run_turn(ctx: Ctx, tms: TMSClient, awb: str, ndr_id: str, text: str, *,
+                   classifier: Classifier | None = None) -> TurnResult:
     """Handle one customer message end to end and return what to send back."""
     n = parse(text, ctx.today, ctx.lang)
-    return await _run(ctx, tms, awb, ndr_id, n)
+    return await _run(ctx, tms, awb, ndr_id, n, text=text, classifier=classifier)
 
 
-async def _run(ctx: Ctx, tms: TMSClient, awb: str, ndr_id: str, n) -> TurnResult:
+async def _run(ctx: Ctx, tms: TMSClient, awb: str, ndr_id: str, n, *, text: str = "",
+               classifier: Classifier | None = None) -> TurnResult:
     result = TurnResult(lang=ctx.lang)
     d = engine.decide(ctx, n)
+
+    # Rules found nothing: ask the (optional) classifier, then let the engine decide with its label.
+    if d.unknown and classifier is not None:
+        label = await classifier(text, ctx)
+        n2 = apply_label(copy.deepcopy(n), label, ctx.today) if label else None
+        if n2 is not None:
+            d2 = engine.decide(ctx, n2)
+            if not d2.unknown:
+                d2.events.insert(0, ("LLM_FALLBACK", {"intent": label["intent"], "confidence": label["confidence"]}))
+                d, n = d2, n2
 
     # The engine asks for a pincode lookup rather than doing I/O itself.
     lookups = 0

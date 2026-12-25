@@ -170,7 +170,7 @@ llm_calls = sa.Table(
     sa.Column("latency_ms", sa.Integer),
     sa.Column("ok", sa.Boolean),
     _ts("created_at", nullable=False, server_default=sa.func.now()),
-)
+)  # note: no prompt or response text is stored, only usage
 
 
 # --------------------------------------------------------------------------- engine

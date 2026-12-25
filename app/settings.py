@@ -30,6 +30,17 @@ class Settings(BaseSettings):
     ops_password: str | None = Field(default=None, alias="OPS_PASSWORD")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
 
+    # LLM fallback (optional, classification only, masked input). Off unless explicitly enabled.
+    llm_fallback_enabled: bool = Field(default=False, alias="LLM_FALLBACK_ENABLED")
+    llm_provider: str = Field(default="none", alias="LLM_PROVIDER")  # none | openai (Groq etc.) | anthropic
+    llm_api_key: str | None = Field(default=None, alias="LLM_API_KEY")
+    llm_model: str | None = Field(default=None, alias="LLM_MODEL")
+    llm_base_url: str | None = Field(default=None, alias="LLM_BASE_URL")
+    llm_timeout_s: float = Field(default=3.0, alias="LLM_TIMEOUT_S")
+    llm_usd_per_m_in: float = Field(default=0.0, alias="LLM_USD_PER_M_IN")  # 0 on a free tier
+    llm_usd_per_m_out: float = Field(default=0.0, alias="LLM_USD_PER_M_OUT")
+    inr_per_usd: float = Field(default=85.0, alias="INR_PER_USD")
+
     @property
     def effective_database_url(self) -> str:
         return self.database_url_unpooled or self.database_url

@@ -13,6 +13,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from app.agent.llm import from_settings as llm_from_settings
 from app.api import eval as eval_api
 from app.db import init_db, make_engine, ping
 from app.safety import configure_logging
@@ -45,9 +46,14 @@ def _make_lifespan(transport: httpx.AsyncBaseTransport | None, clock):
         extra = {"clock": clock} if clock else {}
         app.state.svc = Services(engine=engine, settings=settings, limiter=limiter, http=http,
                                  transport=transport, **extra)
+        app.state.svc.llm = llm_from_settings(settings)
+        if app.state.svc.llm:
+            log.info("LLM fallback on: %r", app.state.svc.llm)
         try:
             yield
         finally:
+            if app.state.svc.llm:
+                await app.state.svc.llm.aclose()
             if http:
                 await http.aclose()
             await engine.dispose()

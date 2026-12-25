@@ -70,7 +70,7 @@ class Services:
         self.clock = clock
         self._locks: dict[str, asyncio.Lock] = {}
         self._upsert_lock = asyncio.Lock()  # concurrent first contact for one tenant/NDR must not race
-        self.llm = None  # set by app.agent.llm when enabled
+        self.llm = None  # an app.agent.llm.LLMClassifier when LLM_FALLBACK_ENABLED
 
     # ------------------------------------------------------------------ plumbing
 
@@ -254,13 +254,24 @@ class Services:
             tms = self.tms(await self._api_key(tenant_id), hook=hook,
                            observer=lambda a: pending_events.append(self._attempt_event(a)) if a.idem_key else None)
             try:
-                result = await run_turn(ctx, tms, awb, ndr_id, text)
-                if result.unknown and self.llm is not None:
-                    result = await self.llm.second_opinion(self, ctx, tms, awb, ndr_id, text, result, conv_id)
+                classifier = self._classifier(conv_id) if self.llm is not None else None
+                result = await run_turn(ctx, tms, awb, ndr_id, text, classifier=classifier)
             finally:
                 if self.http is None:
                     await tms.aclose()
             return await self._finish(row, ctx, result, pending_events, incoming=text, lang_before=lang_before)
+
+    def _classifier(self, conv_id: str):
+        async def classify(text: str, ctx: eng.Ctx):
+            res = await self.llm.classify(text, reason=ctx.reason, state=ctx.state, names=(ctx.name,))
+            async with self.engine.begin() as conn:
+                await conn.execute(sa.insert(db.llm_calls).values(
+                    conversation_id=conv_id, provider=res.provider, model=res.model, input_tokens=res.input_tokens,
+                    output_tokens=res.output_tokens, cost_inr=res.cost_inr, latency_ms=res.latency_ms, ok=res.ok,
+                    created_at=self.clock()))
+            return res.label
+
+        return classify
 
     async def tick(self, conv_id: str) -> list[str]:
         """Drive the no-reply path on demand: first call sends the reminder, the next hands over to ops."""
