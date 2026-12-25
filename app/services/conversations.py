@@ -129,8 +129,17 @@ class Services:
     # ------------------------------------------------------------------ start
 
     async def start_conversation(self, api_key: str, awb: str, *, channel: str = "eval", source: str = "eval",
-                                 suppress_settled: bool = False) -> tuple[str, list[str]]:
-        """Fetch the NDR + shipment, create the conversation and send the opener."""
+                                 suppress_settled: bool = False,
+                                 use_phone_registry: bool | None = None) -> tuple[str, list[str]]:
+        """Fetch the NDR + shipment, create the conversation and send the opener.
+
+        The TMS's per-shipment ``opted_out`` always wins. The phone-hash registry (STOP on one shipment
+        silences that phone everywhere) applies to proactive outreach only, not to eval-hook starts: the
+        sandbox gives every NDR it creates the same phone number, so one STOP test would otherwise
+        silence every later test conversation on that key.
+        """
+        if use_phone_registry is None:
+            use_phone_registry = source != "eval"
         tenant_id = await self.upsert_tenant(api_key)
         tms = self.tms(api_key)
         try:
@@ -155,7 +164,7 @@ class Services:
         if suppress_settled is False and ctx.state == eng.SUPPRESSED and not shipment.get("opted_out"):
             ctx.state = eng.START  # eval hooks: talk even if the shipment was already handled
         opted_out = bool(shipment.get("opted_out"))
-        if not opted_out and p_hash:
+        if not opted_out and p_hash and use_phone_registry:
             async with self.engine.connect() as conn:
                 opted_out = (await conn.execute(sa.select(db.opt_outs.c.phone_hash).where(
                     db.opt_outs.c.tenant_id == tenant_id, db.opt_outs.c.phone_hash == p_hash))).first() is not None

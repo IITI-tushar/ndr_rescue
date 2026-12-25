@@ -200,7 +200,7 @@ class HooksBackend:
         if self.live_url:
             self.http = httpx.AsyncClient(base_url=self.live_url, timeout=60)
             self.tms = TMSClient(self.api_key, base_url=os.environ.get("TMS_BASE_URL", "https://d2fx6o52qv8n2b.cloudfront.net"),
-                                 limiter=RateLimiter(limit=28))
+                                 limiter=RateLimiter(limit=8), deadline_s=180)  # leave the app most of the 30/min
             return self
         from app.main import create_app
         from app.settings import get_settings
@@ -438,7 +438,12 @@ async def run_hooks(cases: list[dict], days: list[date], *, live_url: str | None
 
             async def one(c: dict, b=backend, d=day, lock=sem) -> CaseResult:
                 async with lock:
-                    return await run_case(c, d, hooks=b)
+                    try:
+                        return await run_case(c, d, hooks=b)
+                    except Exception as exc:  # one broken case must not lose the whole run
+                        r = CaseResult(c["conversation_id"], c["gold"]["action"], c["language"], c["reason_code"], d)
+                        r.failures.append(f"harness error: {type(exc).__name__}: {str(exc)[:120]}")
+                        return r
 
             results += await asyncio.gather(*(one(c) for c in group))
     return results

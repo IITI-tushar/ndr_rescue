@@ -115,13 +115,26 @@ async def test_stop_confirms_once_then_stays_silent_even_for_a_new_conversation(
     assert len(await env.rows(db.opt_outs)) == 1
 
 
-async def test_opt_out_registry_blocks_a_new_ndr_for_the_same_phone(env: Env):
+async def test_opt_out_registry_blocks_proactive_outreach_to_the_same_phone(env: Env):
     first = env.ndr()
     conv = (await env.start(first["awb"]))["conversation_id"]
     await env.say(conv, "stop bhejna band karo")
+    assert len(await env.rows(db.opt_outs)) == 1
     second = env.ndr()
     second["customer"]["phone"] = first["customer"]["phone"]  # same person, new shipment
-    assert (await env.start(second["awb"]))["messages"] == []
+    svc = env.app.state.svc
+    _, texts = await svc.start_conversation(env.key, second["awb"], source="poll", channel="chat")
+    assert texts == []
+
+
+async def test_eval_hooks_trust_the_tms_opt_out_not_the_phone_registry(env: Env):
+    # The sandbox gives every NDR it creates the same phone: one STOP test must not silence the rest.
+    first = env.ndr()
+    conv = (await env.start(first["awb"]))["conversation_id"]
+    await env.say(conv, "STOP")
+    second = env.ndr()
+    second["customer"]["phone"] = first["customer"]["phone"]
+    assert len((await env.start(second["awb"]))["messages"]) == 1
 
 
 async def test_lost_write_response_is_retried_with_the_same_key_and_books_once(env: Env):
