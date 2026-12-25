@@ -436,8 +436,8 @@ async def run_hooks(cases: list[dict], days: list[date], *, live_url: str | None
         async with HooksBackend(day, hour, live_url=live_url, api_key=api_key) as backend:
             sem = asyncio.Semaphore(1 if live_url else workers)
 
-            async def one(c: dict, b=backend, d=day) -> CaseResult:
-                async with sem:
+            async def one(c: dict, b=backend, d=day, lock=sem) -> CaseResult:
+                async with lock:
                     return await run_case(c, d, hooks=b)
 
             results += await asyncio.gather(*(one(c) for c in group))
