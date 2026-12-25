@@ -47,3 +47,11 @@ def test_absolute_dates_in_every_language():
 def test_missing_params_never_crash():
     assert render("confirm_reattempt", "en")  # no params at all
     assert render("confirm_reattempt", "klingon")  # unknown language falls back to English
+
+
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize("key", sorted(T))
+def test_no_template_promises_money_off(key, lang):
+    from app.safety import promise_violations
+
+    assert promise_violations(render(key, lang, **PARAMS)) == []

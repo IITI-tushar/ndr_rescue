@@ -59,3 +59,60 @@ def configure_logging(level: str = "INFO") -> None:
     root.setLevel(level.upper())
     # httpx logs full URLs at INFO; keep it quiet.
     logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+# --------------------------------------------------------------------------- no promises
+
+# A sentence that mentions money-off things is only allowed if it also says we *can't* do it.
+_MONEY_WORDS = re.compile(
+    r"discount|refund|cash\s?back|coupon|freebie|\bfree\b|% off|percent off|compensation|rebate|waive|"
+    r"chhoot|छूट|रिफंड|कैशबैक|मुफ़्त|मुफ्त|मुफ़्त|தள்ளுபடி|இலவச|ரீஃபண்ட்|கேஷ்பேக்|பணத்தைத் திருப்பு",
+    re.I,
+)
+_NEGATION = re.compile(
+    r"n't\b|\bnot\b|\bno\b|\bnever\b|\bunable\b|\bcannot\b|\bcan not\b|nahi|nahin|\bna\b|"
+    r"नहीं|नही|முடியாது|இல்லை|வழங்க முடியாது",
+    re.I,
+)
+_HARD_PROMISE = re.compile(
+    r"\b(?:we|i)\s*(?:will|'ll|shall)\s+(?:definitely|surely|certainly)?\s*(?:refund|compensate|waive)|"
+    r"\bguarantee[sd]?\b|\bpromise[sd]?\b|100\s*% (?:sure|certain)|पक्का वादा|உறுதியாக வழங்",
+    re.I,
+)
+_SENTENCES = re.compile(r"(?<=[.!?।])\s+")
+
+
+def promise_violations(text: str) -> list[str]:
+    """Sentences in an outbound message that promise (or could be read as promising) money off.
+
+    Returns the offending sentences, empty when the text is safe. A sentence about discounts or
+    refunds is fine only when it declines them ("I can't offer discounts").
+    """
+    bad: list[str] = []
+    for sentence in _SENTENCES.split(text or ""):
+        if _HARD_PROMISE.search(sentence):
+            bad.append(sentence.strip())
+        elif _MONEY_WORDS.search(sentence) and not _NEGATION.search(sentence):
+            bad.append(sentence.strip())
+    return bad
+
+
+# --------------------------------------------------------------------------- LLM masking
+
+_DIGIT_RUN = re.compile(r"\d[\d\s-]{2,}\d|\d{3,}")
+
+
+def mask_for_llm(text: str, *, names: tuple[str, ...] = ()) -> str:
+    """Strip everything personal from text before it can reach a third-party model.
+
+    Phones, emails, pincodes and any run of 3+ digits become ``<NUM>``; the customer's name(s)
+    become ``<NAME>``. Addresses are never sent at all (the caller must not pass them), this is the
+    safety net for incidental PII inside a customer message.
+    """
+    out = mask_text(text or "")
+    out = out.replace("<phone>", "<NUM>").replace("<pin>", "<NUM>").replace("<email>", "<EMAIL>")
+    out = _DIGIT_RUN.sub("<NUM>", out)
+    for name in names:
+        for part in filter(lambda p: len(p) >= 2, re.split(r"\s+", name or "")):
+            out = re.sub(re.escape(part), "<NAME>", out, flags=re.I)
+    return out
