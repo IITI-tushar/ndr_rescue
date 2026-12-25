@@ -26,3 +26,11 @@ services:
         value: "true"
       - key: LOG_LEVEL
         value: INFO
+      - key: OUTBOX_SWEEP_S
+        value: "30"
+      - key: LLM_FALLBACK_ENABLED
+        value: "false"            # turn on once the edge-set eval shows a gain with no sample regression
+      - key: LLM_PROVIDER
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
