@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     ops_password: str | None = Field(default=None, alias="OPS_PASSWORD")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
 
+    # Retry writes whose response was lost (same idempotency key). 0 disables the background loop.
+    outbox_sweep_s: float = Field(default=30.0, alias="OUTBOX_SWEEP_S")
+
     # LLM fallback (optional, classification only, masked input). Off unless explicitly enabled.
     llm_fallback_enabled: bool = Field(default=False, alias="LLM_FALLBACK_ENABLED")
     llm_provider: str = Field(default="none", alias="LLM_PROVIDER")  # none | openai (Groq etc.) | anthropic

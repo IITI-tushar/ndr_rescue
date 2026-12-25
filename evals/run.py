@@ -209,7 +209,7 @@ class HooksBackend:
         os.environ.update(DATABASE_URL=f"sqlite+aiosqlite:///{tmp}/eval.db", DATABASE_URL_UNPOOLED="",
                           TMS_BASE_URL="http://fake-tms", EVAL_HOOKS_ENABLED="true", APP_SECRET="eval-secret",
                           TMS_RATE_LIMIT_PER_MIN="100000", TMS_POLLER_RESERVE="0", TMS_CALL_DEADLINE_S="5",
-                          LLM_PROVIDER="none", LOG_LEVEL="WARNING")
+                          LLM_PROVIDER="none", LOG_LEVEL="WARNING", OUTBOX_SWEEP_S="0")
         get_settings.cache_clear()
         now = datetime.combine(self.today, datetime.min.time(), tzinfo=IST) + timedelta(hours=self.now_hour)
         now_utc = now.astimezone(UTC)

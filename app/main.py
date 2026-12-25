@@ -6,6 +6,7 @@ offline eval inject a fake TMS transport and a frozen clock.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -22,6 +23,18 @@ from app.settings import get_settings
 from app.tms import RateLimiter
 
 log = logging.getLogger("app")
+
+
+async def _sweep_forever(svc: Services, every_s: float) -> None:
+    """Outbox sweeper: re-send writes that are still pending/unknown, always with their original key."""
+    while True:
+        await asyncio.sleep(every_s)
+        try:
+            done = await svc.sweep_outbox(older_than_s=every_s)
+            if done:
+                log.info("outbox sweeper resolved %d write(s)", done)
+        except Exception as exc:  # keep sweeping; the DB may be waking up
+            log.warning("outbox sweep failed: %s", type(exc).__name__)
 
 
 def _make_lifespan(transport: httpx.AsyncBaseTransport | None, clock):
@@ -49,9 +62,13 @@ def _make_lifespan(transport: httpx.AsyncBaseTransport | None, clock):
         app.state.svc.llm = llm_from_settings(settings)
         if app.state.svc.llm:
             log.info("LLM fallback on: %r", app.state.svc.llm)
+        sweeper = asyncio.create_task(_sweep_forever(app.state.svc, settings.outbox_sweep_s)) \
+            if settings.outbox_sweep_s > 0 else None
         try:
             yield
         finally:
+            if sweeper:
+                sweeper.cancel()
             if app.state.svc.llm:
                 await app.state.svc.llm.aclose()
             if http:
