@@ -87,6 +87,7 @@ conversations = sa.Table(
     sa.Column("outcome", sa.String(32)),  # reattempt|address_update|prepaid|rto|opt_out|...
     sa.Column("outcome_detail", sa.JSON),
     sa.Column("draft", sa.JSON),  # pending proposal awaiting confirmation
+    sa.Column("ctx", sa.JSON),  # the engine context between turns (done actions, pin facts, ...)
     sa.Column("human_takeover", sa.Boolean, nullable=False, server_default=sa.false()),
     sa.Column("assigned_to", sa.String(64)),
     sa.Column("needs_attention", sa.Boolean, nullable=False, server_default=sa.false()),
@@ -210,9 +211,26 @@ def make_engine(url: str | None = None) -> AsyncEngine:
     )
 
 
+# Columns added after the first deploy. ``create_all`` never alters existing tables, so new columns are
+# listed here and added idempotently at startup (no Alembic for a five-day pilot).
+ADDED_COLUMNS: list[tuple[str, str, str]] = [
+    ("conversations", "ctx", "JSON"),
+]
+
+
+def _add_missing_columns(sync_conn) -> None:
+    inspector = sa.inspect(sync_conn)
+    for table, column, ddl_type in ADDED_COLUMNS:
+        existing = {c["name"] for c in inspector.get_columns(table)}
+        if column not in existing:
+            sync_conn.execute(sa.text(f'ALTER TABLE {table} ADD COLUMN {column} {ddl_type}'))
+            log.info("added column %s.%s", table, column)
+
+
 async def init_db(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(metadata.create_all)
+        await conn.run_sync(_add_missing_columns)
 
 
 async def ping(engine: AsyncEngine) -> bool:

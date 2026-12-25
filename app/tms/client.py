@@ -192,6 +192,23 @@ class WriteResult:
 
 
 @dataclass
+class WriteEvent:
+    """Lifecycle of one write, for the outbox: ``intent`` (before the first POST), then exactly one of
+    ``succeeded`` | ``verified`` (responses lost, effect seen on the shipment) | ``unknown`` | ``rejected``."""
+
+    stage: str
+    action: str
+    awb: str
+    idem_key: str
+    payload: dict[str, Any]
+    scope: str = ""
+    attempts: int = 0
+    replayed: bool = False
+    error: str | None = None
+    response: dict[str, Any] | None = None
+
+
+@dataclass
 class AttemptInfo:
     method: str
     path: str
@@ -224,6 +241,7 @@ class TMSClient:
         clock: Clock = time.monotonic,
         rng: Callable[[], float] = random.random,
         observer: Callable[[AttemptInfo], None] | None = None,
+        write_hook: Callable[[WriteEvent], Awaitable[None]] | None = None,
     ):
         if not api_key:
             raise ValueError("api_key is required")
@@ -242,6 +260,7 @@ class TMSClient:
         self._clock = clock
         self._rng = rng
         self._observer = observer
+        self._write_hook = write_hook
 
     def __repr__(self) -> str:  # never show the key
         return f"TMSClient(tenant={self.tenant}, base_url={self.base_url})"
@@ -405,6 +424,13 @@ class TMSClient:
 
     # ------------------------------------------------------------------ writes
 
+    async def _emit(self, event: WriteEvent) -> None:
+        if self._write_hook:
+            try:
+                await self._write_hook(event)
+            except Exception:  # bookkeeping must never fail or double a customer's write
+                log.exception("TMS write hook failed")
+
     async def _write(
         self,
         action: str,
@@ -418,29 +444,42 @@ class TMSClient:
     ) -> WriteResult:
         self._check_awb(awb)
         key = idempotency_key(self.tenant, awb, action, intent, scope)
+
+        def ev(stage: str, **kw: Any) -> WriteEvent:
+            return WriteEvent(stage, action, awb, key, intent, scope, **kw)
+
+        await self._emit(ev("intent"))  # the outbox row exists before anything can go wrong
         try:
             resp, attempts = await self._request(
                 "POST", path, priority=Priority.WRITE, body=payload, idem_key=key
             )
+        except TMSClientError as exc:
+            await self._emit(ev("rejected", error=exc.code or str(exc)))
+            raise
         except TMSUnavailable as exc:
             # The write may have landed with every response lost. Look before reporting failure.
             try:
                 shipment = await self.get_shipment(awb, priority=Priority.WRITE)
             except TMSError as read_exc:
+                await self._emit(ev("unknown", error=str(exc)[:200]))
                 raise TMSWriteUnknown(
                     f"{action} on {awb}: {exc}; verification read failed: {read_exc}",
                     idem_key=key, action=action, awb=awb,
                 ) from exc
             if landed(shipment):
                 log.warning("tms %s on %s: responses lost but effect verified on shipment", action, awb)
+                await self._emit(ev("verified", attempts=self.max_attempts, response=shipment))
                 return WriteResult(action, awb, key, shipment, self.max_attempts, verified=True)
+            await self._emit(ev("unknown", error=str(exc)[:200]))
             raise TMSWriteUnknown(
                 f"{action} on {awb}: {exc}; shipment does not show it yet",
                 idem_key=key, action=action, awb=awb,
             ) from exc
         replayed = resp.headers.get("idempotent-replay", "").lower() == "true"
         log.info("tms %s on %s ok (attempts=%d, replay=%s)", action, awb, attempts, replayed)
-        return WriteResult(action, awb, key, resp.json(), attempts, replayed=replayed)
+        body = resp.json()
+        await self._emit(ev("succeeded", attempts=attempts, replayed=replayed, response=body))
+        return WriteResult(action, awb, key, body, attempts, replayed=replayed)
 
     async def schedule_reattempt(
         self, awb: str, *, date: str, slot: str, note: str = "", scope: str = ""

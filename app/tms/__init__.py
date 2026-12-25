@@ -6,6 +6,7 @@ from app.tms.client import (
     TMSError,
     TMSUnavailable,
     TMSWriteUnknown,
+    WriteEvent,
     WriteResult,
     idempotency_key,
 )
@@ -18,6 +19,7 @@ __all__ = [
     "TMSError",
     "TMSUnavailable",
     "TMSWriteUnknown",
+    "WriteEvent",
     "WriteResult",
     "idempotency_key",
 ]

@@ -77,6 +77,20 @@ class Ctx:
     def pin_facts(self) -> dict[str, dict]:
         return self.facts.setdefault("pin", {})
 
+    def to_json(self) -> dict[str, Any]:
+        """Everything except the clock, for the conversations table."""
+        data = {k: v for k, v in self.__dict__.items() if k not in ("today", "now_hour")}
+        data["done"] = sorted(self.done)
+        data["allowed"] = sorted(self.allowed)
+        return copy.deepcopy(data)
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any], *, today: date, now_hour: float) -> Ctx:
+        data = copy.deepcopy(data)
+        data["done"] = set(data.get("done") or [])
+        data["allowed"] = frozenset(data.get("allowed") or ALL_ACTIONS)
+        return cls(today=today, now_hour=now_hour, **data)
+
     def apply(self, d: Decision) -> None:
         """Fold a decision back into the context (the caller does this once it has acted on it)."""
         self.state, self.lang, self.draft, self.pin_fails = d.state, d.lang, d.draft, d.pin_fails
