@@ -272,6 +272,38 @@ T: dict[str, dict[str, str]] = {
         "ta": "முடிந்தது, உங்கள் முகவரி புதுப்பிக்கப்பட்டது. விரும்பினால் நாள் மற்றும் நேரத்தை (காலை, மதியம் அல்லது மாலை) "
               "அனுப்புங்கள், டெலிவரியையும் திட்டமிடுகிறேன்.",
     },
+    "address_updated": {
+        "en": "Done, your address is updated.",
+        "hinglish": "Ho gaya, aapka address update ho gaya hai.",
+        "hi": "हो गया, आपका पता अपडेट हो गया है।",
+        "ta": "முடிந்தது, உங்கள் முகவரி புதுப்பிக்கப்பட்டது.",
+    },
+    "confirm_address_and_slot": {
+        "en": "Please confirm: new address {line1}, near {landmark}, {pincode}.{warn} And delivery on {date} · {slot}. "
+              "Shall I do both? Reply Yes or No.",
+        "hinglish": "Kripya confirm kijiye: naya address {line1}, {landmark} ke paas, {pincode}.{warn} Aur delivery {date} · "
+                    "{slot} ko. Kya main dono kar doon? Haan ya Nahi bataiye.",
+        "hi": "कृपया पक्का कीजिए: नया पता {line1}, {landmark} के पास, {pincode}।{warn} और डिलीवरी {date} · {slot} को। क्या मैं "
+              "दोनों कर दूँ? हाँ या नहीं बताइए।",
+        "ta": "உறுதிப்படுத்தவும்: புதிய முகவரி {line1}, {landmark} அருகில், {pincode}.{warn} மற்றும் டெலிவரி {date} · {slot}. "
+              "இரண்டையும் செய்யலாமா? ஆம் அல்லது இல்லை என்று பதிலளிக்கவும்.",
+    },
+    "confirm_prepaid_and_slot": {
+        "en": "I can switch this order to online payment (secure link for ₹{amount}) and book delivery for {date} · {slot}. "
+              "Shall I do both? Reply Yes or No.",
+        "hinglish": "Main is order ko online payment (₹{amount} ka secure link) par kar sakta hoon aur delivery {date} · {slot} "
+                    "ko book kar sakta hoon. Kya main dono kar doon? Haan ya Nahi bataiye.",
+        "hi": "मैं इस ऑर्डर को ऑनलाइन भुगतान (₹{amount} का सुरक्षित लिंक) पर कर सकता हूँ और डिलीवरी {date} · {slot} को बुक कर "
+              "सकता हूँ। क्या मैं दोनों कर दूँ? हाँ या नहीं बताइए।",
+        "ta": "இந்த ஆர்டரை ஆன்லைன் கட்டணத்துக்கு (₹{amount} க்கான பாதுகாப்பான லிங்க்) மாற்றி, டெலிவரியை {date} · {slot} க்கு "
+              "பதிவு செய்யலாம். இரண்டையும் செய்யலாமா? ஆம் அல்லது இல்லை என்று பதிலளிக்கவும்.",
+    },
+    "prepaid_link": {
+        "en": "Done! Pay securely here: {link} .",
+        "hinglish": "Ho gaya! Yahan secure payment kijiye: {link} .",
+        "hi": "हो गया! यहाँ सुरक्षित भुगतान कीजिए: {link} ।",
+        "ta": "முடிந்தது! இங்கே பாதுகாப்பாகச் செலுத்துங்கள்: {link} .",
+    },
     # ------------------------------------------------------------------ prepaid, RTO
     "confirm_prepaid": {
         "en": "I can switch this order to online payment and send a secure payment link for ₹{amount}. Shall I do that? "
