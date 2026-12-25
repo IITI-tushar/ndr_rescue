@@ -310,15 +310,15 @@ def parse_address(text: str) -> AddressParts:
         body = re.sub(_PIN_KEY.pattern + re.escape(pin_str), " ", body, flags=re.I)
         body = body.replace(pin_str, " ")
 
-    # Drop leading sentences that carry no digits ("The address is wrong.", "Full address:").
-    sentences = re.split(r"(?<=[.।:!?])\s+", body.strip())
-    while len(sentences) > 1 and not re.search(r"\d", sentences[0]):
-        sentences.pop(0)
-    body = " ".join(sentences)
+    # Keep only the sentences that are about the address: a number (house/plot) or a landmark phrase.
+    # This drops chatter before ("The address is wrong.") and after ("Please deliver tomorrow evening").
+    sentences = [x.strip() for x in re.split(r"(?<=[.।:!?])\s+", body.strip()) if x.strip()]
+    kept = [x for x in sentences if _house_digit(x) or _is_landmark_sentence(x)]
+    body = " ".join(kept)
     body = _ADDR_PREFIX.sub("", body.strip())
 
-    segments = [_clean(s) for s in re.split(r"[,\n;]", body)]
-    segments = [s for s in segments if s]
+    segments = [_clean(x) for x in re.split(r"[,\n;]", body)]
+    segments = [x for x in segments if x]
     keep: list[str] = []
     for seg in segments:
         mm = _LANDMARK_PRE.match(seg) or _LANDMARK_POST.match(seg)
@@ -326,14 +326,36 @@ def parse_address(text: str) -> AddressParts:
             parts.landmark = _clean(mm.group(1))
             continue
         keep.append(seg)
-    # line1 needs a house/plot number somewhere; a digit-free remainder is conversation, not address.
-    if any(re.search(r"\d", s) for s in keep):
-        line1 = ", ".join(s for s in keep if _clean(s))
+    # line1 needs a house/plot number *and* some address context. "5 pm tomorrow" has a digit but is no address.
+    has_context = bool(pin_str or parts.landmark or _ADDR_WORD.search(t))
+    if has_context and any(_house_digit(x) for x in keep):
+        line1 = ", ".join(x for x in keep if _clean(x))
         parts.line1 = _clean(_ADDR_PREFIX.sub("", line1)) or None
     return parts
 
 
-# --------------------------------------------------------------------------- result
+_TIME_OR_DATE = re.compile(
+    r"\b\d{1,2}(?::\d\d)?\s*(?:am|pm)\b|\b\d{1,2}(?:st|nd|rd|th)?\s*(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|"
+    r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*\d{1,2}\b|\b\d{1,2}/\d{1,2}\b|"
+    r"\bin\s+\d\s+days?\b|\b\d\s+(?:din|दिन)\b",
+    re.I,
+)
+_ADDR_WORD = _alt([
+    "house", "flat", "plot", "sector", "road", "street", "lane", "nagar", "colony", "apartment", "apartments",
+    "building", "block", "cross", "floor", "layout", "society", "tower", "villa", "ghar", "address", "pincode", "pin",
+    "मकान", "घर", "पता", "பின்கோடு", "வீடு", "முகவரி",
+])
+
+
+def _house_digit(text: str) -> bool:
+    """A digit that is part of an address, not of a time ("5 pm") or a date ("24 Dec")."""
+    return bool(re.search(r"\d", _TIME_OR_DATE.sub(" ", text)))
+
+
+def _is_landmark_sentence(sentence: str) -> bool:
+    s = _clean(sentence)
+    return bool(_LANDMARK_PRE.match(s) or _LANDMARK_POST.match(s))
+
 
 @dataclass
 class NLU:

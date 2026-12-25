@@ -69,6 +69,7 @@ class Services:
         self.transport = transport
         self.clock = clock
         self._locks: dict[str, asyncio.Lock] = {}
+        self._upsert_lock = asyncio.Lock()  # concurrent first contact for one tenant/NDR must not race
         self.llm = None  # set by app.agent.llm when enabled
 
     # ------------------------------------------------------------------ plumbing
@@ -107,7 +108,7 @@ class Services:
 
     async def upsert_tenant(self, api_key: str, *, name: str = "eval", is_demo: bool = False) -> str:
         tid = key_fingerprint(api_key)
-        async with self.engine.begin() as conn:
+        async with self._upsert_lock, self.engine.begin() as conn:
             row = (await conn.execute(sa.select(db.tenants.c.id).where(db.tenants.c.id == tid))).first()
             if row is None:
                 await conn.execute(sa.insert(db.tenants).values(
@@ -165,7 +166,7 @@ class Services:
         result = start_turn(ctx)
         texts = self._guard(result.texts, ctx.lang)
 
-        async with self.engine.begin() as conn:
+        async with self._upsert_lock, self.engine.begin() as conn:
             ndr_row_id = await self._upsert_ndr(conn, tenant_id, ndr, shipment, p_hash, phone, source)
             await self.log_event(conn, tenant_id, awb, conv_id, "NDR_INGESTED", {
                 "ndr_id": ndr["ndr_id"], "reason": ndr.get("reason_code"), "source": source})
@@ -177,7 +178,7 @@ class Services:
                 draft=ctx.draft, first_contact_at=now if texts else None, last_bot_at=now if texts else None,
                 created_at=now, updated_at=now))
             await self._log_many(conn, tenant_id, awb, conv_id, result.events)
-            await self._store_out(conn, tenant_id, awb, conv_id, texts, ctx.lang)
+            await self._store_out(conn, tenant_id, awb, conv_id, texts, ctx.lang, result.keys)
         return conv_id, texts
 
     async def _upsert_ndr(self, conn, tenant_id: str, ndr: dict, shipment: dict, p_hash: str | None,
@@ -209,14 +210,16 @@ class Services:
             created_at=self.clock()))
         await self.log_event(conn, tenant_id, awb, conv_id, "MSG_IN", {"preview": mask_text(text)[:80]})
 
-    async def _store_out(self, conn, tenant_id: str, awb: str, conv_id: str, texts: list[str], lang: str) -> None:
-        for text in texts:
+    async def _store_out(self, conn, tenant_id: str, awb: str, conv_id: str, texts: list[str], lang: str,
+                         keys: list[str] | None = None) -> None:
+        for i, text in enumerate(texts):
+            key = keys[i] if keys and i < len(keys) else None
             await conn.execute(sa.insert(db.messages).values(
                 conversation_id=conv_id, direction="out", author="bot", text=text, language=lang,
-                created_at=self.clock()))
+                meta={"key": key} if key else None, created_at=self.clock()))
             await self.log_event(conn, tenant_id, awb, conv_id, "MSG_OUT", {"preview": mask_text(text)[:80]})
 
-    def _guard(self, texts: list[str], lang: str) -> list[str]:
+    def _guard(self, texts: list[str], lang: str) -> list[str]:  # noqa: D401
         """Last line of defence: nothing that promises a discount/refund ever leaves the building."""
         safe = []
         for text in texts:
@@ -298,7 +301,7 @@ class Services:
                 await self._store_in(conn, tenant_id, awb, conv_id, incoming, lang_before)
             await self._log_many(conn, tenant_id, awb, conv_id, result.events)
             await self._log_many(conn, tenant_id, awb, conv_id, pending)
-            await self._store_out(conn, tenant_id, awb, conv_id, texts, ctx.lang)
+            await self._store_out(conn, tenant_id, awb, conv_id, texts, ctx.lang, result.keys)
             await conn.execute(sa.update(db.conversations).where(db.conversations.c.id == conv_id).values(**fields))
             if any(w["action"] == "opt_out" and w.get("ok") for w in result.writes) or (
                     ctx.state == eng.OPTED_OUT and "opt_out" in ctx.done):
@@ -397,7 +400,7 @@ class Services:
             "conversation_id": conv_id, "awb": row["awb"], "state": row["state"], "language": row["language"],
             "outcome": row["outcome"], "needs_attention": bool(row["needs_attention"]),
             "attention_reason": row["attention_reason"],
-            "messages": [{"from": m["author"], "text": m["text"]} for m in msgs],
+            "messages": [{"from": m["author"], "text": m["text"], "key": (m["meta"] or {}).get("key")} for m in msgs],
         }
 
     async def timeline(self, tenant_id: str, awb: str) -> list[dict[str, Any]]:
