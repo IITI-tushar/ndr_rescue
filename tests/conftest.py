@@ -13,6 +13,7 @@ from app.tms import RateLimiter, TMSClient
 from app.tms.fake import FakeTMSState, create_fake_tms
 
 BASE = "http://fake-tms"
+os.environ["SCHEDULER_ENABLED"] = "false"  # tests run intake and timers by hand
 os.environ["LLM_PROVIDER"] = "none"  # a real key in .env must never be spent by the tests
 
 

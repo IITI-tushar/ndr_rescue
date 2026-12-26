@@ -18,7 +18,7 @@ import asyncio
 import logging
 import secrets
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
@@ -33,9 +33,9 @@ from app.agent.templates import render
 from app.crypto import decrypt, encrypt, phone_hash
 from app.safety import mask_phone, mask_text, promise_violations
 from app.settings import Settings
-from app.timeutil import IST, utcnow
+from app.timeutil import IST, as_utc, parse_iso, utcnow
 from app.tms import RateLimiter, TMSClient, TMSError, WriteEvent
-from app.tms.client import AttemptInfo, key_fingerprint
+from app.tms.client import AttemptInfo, Priority, key_fingerprint
 
 log = logging.getLogger("conversations")
 
@@ -48,6 +48,13 @@ class NotFound(Exception):
 
 class UpstreamUnavailable(Exception):
     pass
+
+
+class AlreadyContacted(Exception):
+    """Someone else (webhook, poller, eval hook, another process) already opened this NDR's conversation."""
+
+
+BACKGROUND_DEADLINE_S = 120.0  # background TMS calls may wait long for a free slot, then still deserve retries
 
 
 class Services:
@@ -71,6 +78,8 @@ class Services:
         self.clock = clock
         self._locks: dict[str, asyncio.Lock] = {}
         self._upsert_lock = asyncio.Lock()  # concurrent first contact for one tenant/NDR must not race
+        self.outbox_dirty = True  # writes may be unconfirmed; lets the sweeper skip the database when idle
+        self.activity = asyncio.Event()  # a chat changed: the timer loop recomputes what is due next
         self.llm = None  # an app.agent.llm.LLMClassifier when LLM_FALLBACK_ENABLED
 
     # ------------------------------------------------------------------ plumbing
@@ -83,12 +92,12 @@ class Services:
         return now.date(), now.hour + now.minute / 60
 
     def tms(self, api_key: str, *, hook: Callable[[WriteEvent], Any] | None = None,
-            observer: Callable[[AttemptInfo], None] | None = None) -> TMSClient:
+            observer: Callable[[AttemptInfo], None] | None = None, deadline_s: float | None = None) -> TMSClient:
         s = self.settings
         return TMSClient(
             api_key, base_url=s.tms_base_url, limiter=self.limiter, http=self.http,
             transport=None if self.http else self.transport,
-            timeout_s=s.tms_request_timeout_s, deadline_s=s.tms_call_deadline_s,
+            timeout_s=s.tms_request_timeout_s, deadline_s=deadline_s or s.tms_call_deadline_s,
             write_hook=hook, observer=observer,
         )
 
@@ -115,8 +124,10 @@ class Services:
                 await conn.execute(sa.insert(db.tenants).values(
                     id=tid, name=name, api_key_enc=encrypt(api_key), is_demo=is_demo, created_at=self.clock()))
             else:  # keep the stored key fresh (it is the same key; re-encrypt after an APP_SECRET change)
-                await conn.execute(sa.update(db.tenants).where(db.tenants.c.id == tid).values(
-                    api_key_enc=encrypt(api_key)))
+                values: dict[str, Any] = {"api_key_enc": encrypt(api_key)}
+                if is_demo:
+                    values.update(is_demo=True, name=name)
+                await conn.execute(sa.update(db.tenants).where(db.tenants.c.id == tid).values(**values))
         return tid
 
     async def _api_key(self, tenant_id: str) -> str:
@@ -131,23 +142,29 @@ class Services:
 
     async def start_conversation(self, api_key: str, awb: str, *, channel: str = "eval", source: str = "eval",
                                  suppress_settled: bool = False,
-                                 use_phone_registry: bool | None = None) -> tuple[str, list[str]]:
+                                 use_phone_registry: bool | None = None,
+                                 first_contact: bool = False, ndr: dict[str, Any] | None = None) -> tuple[str, list[str]]:
         """Fetch the NDR + shipment, create the conversation and send the opener.
 
         The TMS's per-shipment ``opted_out`` always wins. The phone-hash registry (STOP on one shipment
         silences that phone everywhere) applies to proactive outreach only, not to eval-hook starts: the
         sandbox gives every NDR it creates the same phone number, so one STOP test would otherwise
         silence every later test conversation on that key.
+
+        ``first_contact`` is the background intake: it only uses spare TMS capacity, and raises
+        ``AlreadyContacted`` unless the stored NDR is still waiting for its first message. It passes the
+        ``ndr`` event it has just read, which saves a call. The shipment is always read fresh.
         """
         if use_phone_registry is None:
             use_phone_registry = source != "eval"
         tenant_id = await self.upsert_tenant(api_key)
-        tms = self.tms(api_key)
+        priority = Priority.POLL if first_contact else Priority.READ
+        tms = self.tms(api_key, deadline_s=BACKGROUND_DEADLINE_S if first_contact else None)
         try:
-            ndr = await tms.get_ndr(awb)
+            ndr = ndr or await tms.get_ndr(awb, priority=priority)
             if ndr is None:
                 raise NotFound(f"no NDR for {awb}")
-            shipment = await tms.get_shipment(awb)
+            shipment = await tms.get_shipment(awb, priority=priority)
         except TMSError as exc:
             if getattr(exc, "status", None) in (404,):
                 raise NotFound(f"no shipment {awb}") from exc
@@ -177,9 +194,18 @@ class Services:
         texts = self._guard(result.texts, ctx.lang)
 
         async with self._upsert_lock, self.engine.begin() as conn:
-            ndr_row_id = await self._upsert_ndr(conn, tenant_id, ndr, shipment, p_hash, phone, source)
-            await self.log_event(conn, tenant_id, awb, conv_id, "NDR_INGESTED", {
-                "ndr_id": ndr["ndr_id"], "reason": ndr.get("reason_code"), "source": source})
+            ndr_row_id, created = await self._upsert_ndr(conn, tenant_id, ndr, shipment, source)
+            if created:
+                await self.log_event(conn, tenant_id, awb, conv_id, "NDR_INGESTED", {
+                    "ndr_id": ndr["ndr_id"], "reason": ndr.get("reason_code"), "source": source})
+            # Claim the NDR in the same transaction as the conversation, so the webhook, the poller and a second
+            # process during a deploy cannot each send a first message.
+            t = db.ndrs
+            claim = sa.update(t).where(t.c.id == ndr_row_id).values(contact_state="started")
+            if first_contact:
+                claim = claim.where(t.c.contact_state == "new")
+            if (await conn.execute(claim)).rowcount == 0:
+                raise AlreadyContacted(awb)
             now = self.clock()
             await conn.execute(sa.insert(db.conversations).values(
                 id=conv_id, tenant_id=tenant_id, ndr_row_id=ndr_row_id, awb=awb, ndr_id=ndr["ndr_id"],
@@ -189,28 +215,37 @@ class Services:
                 created_at=now, updated_at=now))
             await self._log_many(conn, tenant_id, awb, conv_id, result.events)
             await self._store_out(conn, tenant_id, awb, conv_id, texts, ctx.lang, result.keys)
+        self.activity.set()
         return conv_id, texts
 
-    async def _upsert_ndr(self, conn, tenant_id: str, ndr: dict, shipment: dict, p_hash: str | None,
-                          phone: str, source: str) -> int:
+    async def _upsert_ndr(self, conn, tenant_id: str, ndr: dict, shipment: dict, source: str) -> tuple[int, bool]:
+        """Returns (row id, whether the row is new)."""
         existing = (await conn.execute(sa.select(db.ndrs.c.id).where(
             db.ndrs.c.tenant_id == tenant_id, db.ndrs.c.ndr_id == ndr["ndr_id"]))).first()
         if existing:
-            return existing[0]
+            return existing[0], False
+        values = self.ndr_values(tenant_id, ndr, source, address=shipment.get("address"))
+        res = await conn.execute(sa.insert(db.ndrs).values(**values))
+        return res.inserted_primary_key[0], True
+
+    def ndr_values(self, tenant_id: str, ndr: dict, source: str, *, address: dict | None = None,
+                   contact_state: str | None = None) -> dict[str, Any]:
+        """One TMS NDR event as an ``ndrs`` row. The phone is stored encrypted, hashed and masked, never raw."""
         customer = ndr.get("customer") or {}
-        addr = shipment.get("address") or ndr.get("address") or {}
+        phone = customer.get("phone") or ""
+        addr = address or ndr.get("address") or {}
         attempted = ndr.get("attempted_at")
-        res = await conn.execute(sa.insert(db.ndrs).values(
+        return dict(
             tenant_id=tenant_id, ndr_id=ndr["ndr_id"], awb=ndr["awb"], brand=ndr.get("brand"),
             reason_code=ndr.get("reason_code"), courier_remark=ndr.get("courier_remark"),
             attempt_no=ndr.get("attempt_no"),
-            attempted_at=datetime.fromisoformat(attempted.replace("Z", "+00:00")) if attempted else None,
+            attempted_at=parse_iso(attempted) if attempted else None,
             payment_mode=ndr.get("payment_mode"), cod_amount=ndr.get("cod_amount"),
-            customer_name=customer.get("name"), phone_enc=encrypt(phone) if phone else None, phone_hash=p_hash,
+            customer_name=customer.get("name"), phone_enc=encrypt(phone) if phone else None,
+            phone_hash=phone_hash(phone) if phone else None,
             phone_masked=mask_phone(phone), preferred_language=customer.get("preferred_language"),
             city=addr.get("city"), pincode=addr.get("pincode"), address=addr, items=ndr.get("items"),
-            source=source, ingested_at=self.clock()))
-        return res.inserted_primary_key[0]
+            source=source, contact_state=contact_state, ingested_at=self.clock())
 
     # ------------------------------------------------------------------ messages
 
@@ -301,6 +336,36 @@ class Services:
             result = timer_turn(ctx, "handoff" if ctx.reminded else "reminder")
             return await self._finish(row, ctx, result, [], incoming=None, lang_before=ctx.lang)
 
+    def timer_due(self, row) -> datetime | None:
+        """When the no-reply timer of this conversation fires. None: nothing to wait for.
+
+        Eval-hook conversations have no timers: a grader may pause between turns, and a handoff would
+        silence the bot in the middle of the test.
+        """
+        if row["channel"] == "eval" or row["human_takeover"] or row["state"] not in (eng.AWAIT_INFO, eng.AWAIT_CONFIRM):
+            return None
+        last_bot, last_customer = as_utc(row["last_bot_at"]), as_utc(row["last_customer_at"])
+        if last_bot is None or (last_customer is not None and last_customer > last_bot):
+            return None
+        reminded = (row["ctx"] or {}).get("reminded")
+        s = self.settings
+        return last_bot + timedelta(seconds=s.handoff_after_sec if reminded else s.reminder_after_sec)
+
+    async def run_timer(self, conv_id: str) -> bool:
+        """Send the one reminder, or hand over to ops, if that is (still) due. Re-checked under the lock."""
+        async with self.lock(conv_id):
+            async with self.engine.connect() as conn:
+                row = await self._load(conn, conv_id)
+            due, now = self.timer_due(row), self.clock()
+            if due is None or due > now:
+                return False
+            ctx = self._ctx(row)
+            # After a long outage a reminder would arrive out of the blue: give the case to a person instead.
+            stale = now - as_utc(row["last_bot_at"]) > timedelta(hours=self.settings.contact_max_age_h)
+            result = timer_turn(ctx, "handoff" if ctx.reminded or stale else "reminder")
+            await self._finish(row, ctx, result, [], incoming=None, lang_before=ctx.lang)
+            return True
+
     async def _finish(self, row, ctx: eng.Ctx, result: TurnResult, pending: list, *, incoming: str | None,
                       lang_before: str) -> list[str]:
         tenant_id, awb, conv_id = row["tenant_id"], row["awb"], row["id"]
@@ -336,6 +401,7 @@ class Services:
             if any(w["action"] == "opt_out" and w.get("ok") for w in result.writes) or (
                     ctx.state == eng.OPTED_OUT and "opt_out" in ctx.done):
                 await self._register_opt_out(conn, tenant_id, awb, row["ndr_row_id"])
+        self.activity.set()
         return texts
 
     async def _register_opt_out(self, conn, tenant_id: str, awb: str, ndr_row_id: int) -> None:
@@ -358,6 +424,7 @@ class Services:
         """Bookkeeping for each write: the row is inserted *before* the first POST."""
 
         async def hook(ev: WriteEvent) -> None:
+            self.outbox_dirty = True
             async with self.engine.begin() as conn:
                 t = db.tms_writes
                 existing = (await conn.execute(sa.select(t.c.id, t.c.status, t.c.attempts).where(
@@ -390,9 +457,12 @@ class Services:
         Returns how many rows were resolved.
         """
         cutoff = self.clock().timestamp() - older_than_s
+        self.outbox_dirty = False
         async with self.engine.connect() as conn:
             rows = (await conn.execute(sa.select(db.tms_writes).where(
                 db.tms_writes.c.status.in_(("pending", "unknown"))).order_by(db.tms_writes.c.id).limit(limit))).mappings().all()
+        if rows:
+            self.outbox_dirty = True
         resolved = 0
         for row in rows:
             updated = row["updated_at"]

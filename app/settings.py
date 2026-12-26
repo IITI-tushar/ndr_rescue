@@ -33,6 +33,14 @@ class Settings(BaseSettings):
     # Retry writes whose response was lost (same idempotency key). 0 disables the background loop.
     outbox_sweep_s: float = Field(default=30.0, alias="OUTBOX_SWEEP_S")
 
+    # Live intake for the demo tenant: poll + webhook, first contact, reminders. Off by default so that tests and
+    # local runs never message anyone by accident.
+    scheduler_enabled: bool = Field(default=False, alias="SCHEDULER_ENABLED")
+    poll_interval_s: float = Field(default=120.0, alias="POLL_INTERVAL_S")
+    contact_max_age_h: float = Field(default=24.0, alias="CONTACT_MAX_AGE_H")  # older NDRs are stored, not messaged
+    reminder_after_sec: float = Field(default=900.0, alias="REMINDER_AFTER_SEC")
+    handoff_after_sec: float = Field(default=1800.0, alias="HANDOFF_AFTER_SEC")  # after the reminder
+
     # LLM fallback (classification only, masked input). On when a key is set.
     llm_fallback_enabled: bool = Field(default=True, alias="LLM_FALLBACK_ENABLED")
     llm_provider: str = Field(default="groq", alias="LLM_PROVIDER")  # groq | openai (compatible) | anthropic | none

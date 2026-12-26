@@ -40,6 +40,7 @@ tenants = sa.Table(
     sa.Column("name", sa.String(100), nullable=False, server_default="tenant"),
     sa.Column("api_key_enc", sa.Text),  # Fernet-encrypted, so background jobs survive restarts
     sa.Column("is_demo", sa.Boolean, nullable=False, server_default=sa.false()),
+    sa.Column("webhook_hash", sa.String(64)),  # hash of the webhook URL already registered with the TMS
     _ts("created_at", nullable=False, server_default=sa.func.now()),
 )
 
@@ -66,6 +67,8 @@ ndrs = sa.Table(
     sa.Column("address", sa.JSON),
     sa.Column("items", sa.JSON),
     sa.Column("source", sa.String(16), nullable=False, server_default="poll"),  # poll|webhook|eval|demo
+    # new (to be messaged) -> started; backlog = too old to message; failed = gone from the TMS
+    sa.Column("contact_state", sa.String(16)),
     _ts("ingested_at", nullable=False, server_default=sa.func.now()),
     sa.UniqueConstraint("tenant_id", "ndr_id", name="uq_ndrs_tenant_ndr"),
     sa.Index("ix_ndrs_tenant_awb", "tenant_id", "awb"),
@@ -215,6 +218,8 @@ def make_engine(url: str | None = None) -> AsyncEngine:
 # listed here and added idempotently at startup (no Alembic for a five-day pilot).
 ADDED_COLUMNS: list[tuple[str, str, str]] = [
     ("conversations", "ctx", "JSON"),
+    ("ndrs", "contact_state", "VARCHAR(16)"),
+    ("tenants", "webhook_hash", "VARCHAR(64)"),
 ]
 
 

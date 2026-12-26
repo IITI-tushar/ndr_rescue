@@ -16,9 +16,12 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.agent.llm import from_settings as llm_from_settings
 from app.api import eval as eval_api
+from app.api import webhooks
 from app.db import init_db, make_engine, ping
 from app.safety import configure_logging
 from app.services.conversations import Services
+from app.services.ingest import Ingestor
+from app.services.scheduler import timers_forever
 from app.settings import get_settings
 from app.tms import RateLimiter
 
@@ -29,6 +32,8 @@ async def _sweep_forever(svc: Services, every_s: float) -> None:
     """Outbox sweeper: re-send writes that are still pending/unknown, always with their original key."""
     while True:
         await asyncio.sleep(every_s)
+        if not svc.outbox_dirty:
+            continue  # nothing unconfirmed: leave the database alone so that Neon can sleep
         try:
             done = await svc.sweep_outbox(older_than_s=every_s)
             if done:
@@ -62,13 +67,23 @@ def _make_lifespan(transport: httpx.AsyncBaseTransport | None, clock):
         app.state.svc.llm = llm_from_settings(settings)
         if app.state.svc.llm:
             log.info("LLM fallback on: %r", app.state.svc.llm)
-        sweeper = asyncio.create_task(_sweep_forever(app.state.svc, settings.outbox_sweep_s)) \
-            if settings.outbox_sweep_s > 0 else None
+        app.state.ingestor = None
+        tasks: list[asyncio.Task] = []
+        if settings.outbox_sweep_s > 0:
+            tasks.append(asyncio.create_task(_sweep_forever(app.state.svc, settings.outbox_sweep_s)))
+        if settings.scheduler_enabled:
+            tasks.append(asyncio.create_task(timers_forever(app.state.svc)))
+            if settings.demo_tms_api_key:
+                app.state.ingestor = Ingestor(app.state.svc, settings.demo_tms_api_key)
+                tasks.append(asyncio.create_task(app.state.ingestor.run()))
+            else:
+                log.warning("SCHEDULER_ENABLED without TMS_API_KEY: timers run, intake does not")
         try:
             yield
         finally:
-            if sweeper:
-                sweeper.cancel()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             if app.state.svc.llm:
                 await app.state.svc.llm.aclose()
             if http:
@@ -105,6 +120,7 @@ def _routes(application: FastAPI) -> None:
 def create_app(*, transport: httpx.AsyncBaseTransport | None = None, clock=None) -> FastAPI:
     application = FastAPI(title="Dellivery NDR Rescue", version="0.2.0", lifespan=_make_lifespan(transport, clock))
     application.include_router(eval_api.router)
+    application.include_router(webhooks.router)
     _routes(application)
     return application
 

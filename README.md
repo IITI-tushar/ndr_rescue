@@ -55,6 +55,13 @@ Extras that do not change the contract: `GET /api/eval/conversations/<id>` (stat
 - An `unknown` write tells the customer it is being confirmed, flags the conversation for ops, and the background sweeper retries it with the **same** key.
 - Every step lands in the per-shipment timeline (`events`): ingested, messages (masked previews), proposed, confirmed, write attempts, write result, reminder, handoff, opt-out.
 
+## Live intake and reminders ([app/services/ingest.py](app/services/ingest.py), `SCHEDULER_ENABLED=true`)
+- **Poll plus webhook.** New NDRs land on the last page of the TMS list, so a normal poll is 2 calls instead of 40+. The webhook only makes it faster: it is unsigned and drops events, so we take the AWB from it and read the NDR from the TMS.
+- **Only fresh NDRs are messaged** (failed in the last 24 h). Older ones are stored as `backlog` for the desk.
+- **One first message per NDR**, claimed in the same transaction that creates the conversation, even if webhook and poller see it together.
+- **One reminder** after 15 minutes of silence, then a handoff to the desk 30 minutes later. A reply resets the clock; there is never a second reminder.
+- Only the `TMS_API_KEY` tenant is polled. Eval-hook conversations have no timers, so a slow test is never handed off.
+
 ## How the TMS client stays safe ([app/tms/client.py](app/tms/client.py))
 - **Rate limit:** a sliding window per API key at 28 requests/min, under the TMS limit of 30. Priorities: writes > reads > the background poller, so polling can't starve a live conversation. A 429's `Retry-After` pauses that key.
 - **Retries:** 5xx, 429 and network errors are retried with exponential backoff plus jitter, inside a 25 s deadline. 4xx errors (`BAD_DATE`, `NOT_SERVICEABLE`, ...) are never retried.
@@ -93,7 +100,10 @@ app/agent/engine.py     pure state machine: decide(ctx, nlu) -> replies + action
 app/agent/runner.py     runs the engine against the TMS (pincode checks, writes, failures)
 app/agent/llm.py        masked LLM classifier fallback, cache and quota
 app/services/conversations.py  persistence, outbox, timeline, opt-out registry, sweeper
+app/services/ingest.py  live intake: poller, webhook hints, first contact
+app/services/scheduler.py  no-reply timers: one reminder, then handoff
 app/api/eval.py         eval hooks
+app/api/webhooks.py     TMS webhook receiver
 app/tms/client.py       TMS client (limiter, retry, pagination, idempotent writes, verify)
 app/tms/fake.py         in-memory TMS fake with chaos controls (tests, offline dev)
 app/safety.py           PII masking (logs, LLM input), promise guard

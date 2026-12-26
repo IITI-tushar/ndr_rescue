@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import logging
 from functools import lru_cache
 
@@ -44,6 +45,11 @@ def decrypt(token: str | None) -> str | None:
         return _fernet(_secret()).decrypt(token.encode()).decode()
     except InvalidToken:
         return None
+
+
+def webhook_token(tenant_id: str) -> str:
+    """Unguessable path segment for the TMS webhook, which is not signed. Derived, so nothing is stored."""
+    return hmac.new(_secret().encode(), f"webhook:{tenant_id}".encode(), hashlib.sha256).hexdigest()[:32]
 
 
 def phone_hash(phone: str) -> str:
