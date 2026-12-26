@@ -16,12 +16,13 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agent.llm import from_settings as llm_from_settings
+from app.api import chat, ops, webhooks
 from app.api import eval as eval_api
-from app.api import ops, webhooks
 from app.db import init_db, make_engine, ping
 from app.safety import configure_logging
 from app.services.console import Console
 from app.services.conversations import Services
+from app.services.desk import Desk
 from app.services.ingest import Ingestor
 from app.services.scheduler import timers_forever
 from app.settings import get_settings
@@ -70,7 +71,9 @@ def _make_lifespan(transport: httpx.AsyncBaseTransport | None, clock):
         if app.state.svc.llm:
             log.info("LLM fallback on: %r", app.state.svc.llm)
         app.state.console = Console(app.state.svc)
+        app.state.desk = Desk(app.state.svc, app.state.console.shipments)
         app.state.login_guard = ops.LoginGuard()
+        app.state.chat_guard = chat.ChatGuard()
         app.state.ingestor = None
         tasks: list[asyncio.Task] = []
         if settings.outbox_sweep_s > 0:
@@ -129,6 +132,7 @@ def create_app(*, transport: httpx.AsyncBaseTransport | None = None, clock=None)
     application.include_router(webhooks.router)
     application.include_router(ops.pages)
     application.include_router(ops.api)
+    application.include_router(chat.router)
     application.mount("/static", StaticFiles(directory=ops.WEB / "static"), name="static")
     _routes(application)
     return application

@@ -6,13 +6,19 @@
     GET  /api/ops/filters               what the filter boxes offer
     GET  /api/ops/conversations         one page of the list
     GET  /api/ops/conversations/{id}    one shipment: card, messages, merged timeline
+    GET  /api/ops/slots                 what can be booked now
+    POST /api/ops/conversations/{id}/case      {"do": "take_over" | "release" | "close"}
+    POST /api/ops/conversations/{id}/messages  {"text"}: write to the customer
+    POST /api/ops/conversations/{id}/actions   {"action", ...}: reschedule, fix the address, ...
 
 One shared password (``OPS_PASSWORD``; the console is off without it) and a signed, expiring cookie. Every
-``/api/ops`` route gets the session check from its router, so a new route cannot forget it.
+``/api/ops`` route gets the session check from its router, so a new route cannot forget it. Every change is a POST
+with a JSON body: with the SameSite=Lax cookie, another site cannot send one.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import hmac
 import time
 from collections import deque
@@ -27,12 +33,13 @@ from pydantic import BaseModel, Field
 from app.crypto import session_token, session_valid
 from app.services.console import STATES
 from app.services.conversations import NotFound
+from app.services.desk import Refused, bookable
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 COOKIE = "ops_session"
 SESSION_S = 12 * 3600
 
-_PAGE_HEADERS = {
+PAGE_HEADERS = {
     "Cache-Control": "no-store",
     # Second line of defence for customer text: no inline script or outside resource can run or load.
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -96,14 +103,14 @@ class LoginBody(BaseModel):
 async def console_page(request: Request):
     if not _logged_in(request):
         return RedirectResponse("/console/login", 303, headers={"Cache-Control": "no-store"})
-    return FileResponse(WEB / "console.html", headers=_PAGE_HEADERS)
+    return FileResponse(WEB / "console.html", headers=PAGE_HEADERS)
 
 
 @pages.get("/login")
 async def login_page(request: Request):
     if _logged_in(request):
         return RedirectResponse("/console", 303, headers={"Cache-Control": "no-store"})
-    return FileResponse(WEB / "login.html", headers=_PAGE_HEADERS)
+    return FileResponse(WEB / "login.html", headers=PAGE_HEADERS)
 
 
 @pages.post("/login")
@@ -159,3 +166,67 @@ async def conversation(row_id: str, request: Request):
         return await request.app.state.console.detail(row_id)
     except NotFound as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+# --------------------------------------------------------------------------- what the desk can do
+
+
+class CaseBody(BaseModel):
+    do: Literal["take_over", "release", "close"]
+
+
+class DeskMessage(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class ActionBody(BaseModel):
+    action: Literal["reattempt", "address_update", "prepaid", "rto"]
+    day: dt.date | None = None
+    slot: Literal["morning", "afternoon", "evening"] | None = None
+    line1: str = Field("", max_length=200)
+    landmark: str = Field("", max_length=120)
+    pincode: str = Field("", pattern=r"^([1-9][0-9]{5})?$")
+    reason: str = Field("", max_length=300)  # why, when the one-write rule is overridden
+
+
+def _refusal(exc: NotFound | Refused) -> HTTPException:
+    if isinstance(exc, NotFound):
+        return HTTPException(404, str(exc))
+    return HTTPException(exc.status, {"message": exc.message, "needs_reason": exc.needs_reason})
+
+
+@api.get("/slots")
+async def slots(request: Request):
+    return bookable(request.app.state.svc)
+
+
+@api.post("/conversations/{row_id}/case")
+async def case(row_id: str, body: CaseBody, request: Request) -> dict[str, str]:
+    """Answers with the chat's id: taking over an NDR that nobody has messaged creates the chat."""
+    desk = request.app.state.desk
+    try:
+        if body.do == "take_over":
+            return {"id": await desk.take_over(row_id)}
+        await (desk.release(row_id) if body.do == "release" else desk.close(row_id))
+        return {"id": row_id}
+    except (NotFound, Refused) as exc:
+        raise _refusal(exc) from exc
+
+
+@api.post("/conversations/{row_id}/messages")
+async def send(row_id: str, body: DeskMessage, request: Request) -> dict[str, bool]:
+    try:
+        await request.app.state.desk.send(row_id, body.text)
+    except (NotFound, Refused) as exc:
+        raise _refusal(exc) from exc
+    return {"ok": True}
+
+
+@api.post("/conversations/{row_id}/actions")
+async def act(row_id: str, body: ActionBody, request: Request) -> dict[str, str]:
+    try:
+        return {"result": await request.app.state.desk.act(
+            row_id, body.action, day=body.day, slot=body.slot, line1=body.line1, landmark=body.landmark,
+            pincode=body.pincode, reason=body.reason)}
+    except (NotFound, Refused) as exc:
+        raise _refusal(exc) from exc

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="robots" content="noindex">
+<title>Dellivery</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/console.css">
+<script src="/static/dom.js" defer></script>
+<script src="/static/chat.js" defer></script>
+</head>
+<body class="customer">
+<header class="shop">
+  <h1>Dellivery</h1>
+  <p id="order"></p>
+</header>
+<main id="log" class="log lines-box" role="log" aria-live="polite" tabindex="0" aria-label="Chat"><div></div></main>
+<form id="write" class="write" hidden>
+  <textarea id="text" rows="1" maxlength="1000" autocomplete="off"></textarea>
+  <button class="primary" type="submit"></button>
+</form>
+<p id="note" class="closed" role="status" hidden></p>
+<noscript>This chat needs JavaScript.</noscript>
+</body>
+</html>

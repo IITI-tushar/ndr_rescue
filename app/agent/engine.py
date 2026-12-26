@@ -9,6 +9,7 @@ States::
 
     START ─opener─▶ AWAIT_INFO ─(complete, valid request)─▶ AWAIT_CONFIRM ─yes─▶ [write] ─▶ RESOLVED
     any state: STOP → OPTED_OUT · abuse → CLOSED · human request / guard hit → HANDOFF
+    the desk takes over → HUMAN: the bot is silent, but STOP still opts the customer out
     no reply: reminder once, then HANDOFF (see ``remind`` and ``time_out``)
 
 Rules that matter (see plan §6):
@@ -227,16 +228,18 @@ def decide(ctx: Ctx, n: NLU) -> Decision:
     lang = n.lang
     base = dict(lang=lang, draft=copy.deepcopy(ctx.draft), pin_fails=ctx.pin_fails)
 
-    if ctx.state in (OPTED_OUT, SUPPRESSED, HUMAN):
+    if ctx.state in (OPTED_OUT, SUPPRESSED):
         return Decision(state=ctx.state, **{**base, "lang": ctx.lang})
 
-    # 1. Opt-out wins everywhere, even after a handoff or an abusive message.
+    # 1. Opt-out wins everywhere, even after a handoff, an abusive message, or while the desk is writing.
     if n.opt_out:
         if "opt_out" in ctx.done:
             return Decision(state=OPTED_OUT, **{**base, "draft": None})
         return Decision(state=OPTED_OUT, **{**base, "draft": None}, replies=[Reply("opt_out_ok")],
                         actions=[Action("opt_out")], events=[("OPTED_OUT", {})])
 
+    if ctx.state == HUMAN:  # keep following the customer's language: the desk's confirmations use it
+        return Decision(state=HUMAN, **base)
     if ctx.state in (CLOSED, HANDOFF):  # a human owns it now
         return Decision(state=ctx.state, **{**base, "lang": ctx.lang})
 

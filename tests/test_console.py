@@ -4,87 +4,15 @@ from __future__ import annotations
 
 import re
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
-import httpx
-import pytest
 import sqlalchemy as sa
+from conftest import PASSWORD, Desk
 
 from app import db
 from app.api.ops import COOKIE, WEB, LoginGuard
 from app.crypto import session_token, session_valid
-from app.main import create_app
 from app.safety import mask_phones, mask_text
-from app.services.ingest import Ingestor
-from app.settings import get_settings
-from app.tms.fake import FakeTMSState, create_fake_tms
-
-START = datetime(2026, 12, 23, 6, 0, tzinfo=UTC)  # Wed 11:30 IST
-PASSWORD = "desk-pässword"
-
-
-class Desk:
-    def __init__(self):
-        self.now = START
-        self.fake = FakeTMSState(seed_events=0, now=lambda: self.now, seed=5, rate_limit=10**6)
-        self.tenant = self.fake.create_tenant("demo")
-
-    def ndr(self, age_min: float = 5, tenant=None, **kw) -> dict:
-        kw = {"reason_code": "CUSTOMER_NOT_REACHABLE", "language": "en", **kw}
-        return self.fake.add_ndr(tenant or self.tenant, attempted_at=self.now - timedelta(minutes=age_min), **kw)
-
-    async def login(self, password: str = PASSWORD) -> httpx.Response:
-        return await self.http.post("/console/login", json={"password": password})
-
-    async def list(self, **params) -> dict:
-        r = await self.http.get("/api/ops/conversations", params=params)
-        assert r.status_code == 200, r.text
-        return r.json()
-
-    async def row(self, awb: str) -> dict:
-        rows = (await self.list(q=awb))["rows"]
-        assert len(rows) == 1
-        return rows[0]
-
-    async def detail(self, awb: str, *, tms: bool = True) -> dict:
-        path = f"/api/ops/conversations/{(await self.row(awb))['id']}"
-        body = (await self.http.get(path)).json()
-        if tms:  # the first look only starts the TMS read
-            await self.app.state.console.shipments.settle()
-            body = (await self.http.get(path)).json()
-        return body
-
-    def shipment_reads(self) -> int:
-        n = sum(path.startswith("/v1/shipments/") for _, path, _ in self.fake.request_log)
-        self.fake.request_log.clear()
-        return n
-
-
-@pytest.fixture
-async def d(monkeypatch, tmp_path):
-    for k, v in dict(DATABASE_URL=f"sqlite+aiosqlite:///{tmp_path}/console.db", DATABASE_URL_UNPOOLED="",
-                     TMS_BASE_URL="http://fake-tms", APP_SECRET="test-secret", TMS_CALL_DEADLINE_S="1",
-                     TMS_RATE_LIMIT_PER_MIN="100000", PUBLIC_BASE_URL="", OUTBOX_SWEEP_S="0",
-                     OPS_PASSWORD=PASSWORD).items():
-        monkeypatch.setenv(k, v)
-    desk = Desk()
-    monkeypatch.setenv("TMS_API_KEY", desk.tenant.api_key)
-    get_settings.cache_clear()
-    app = create_app(transport=httpx.ASGITransport(app=create_fake_tms(desk.fake)), clock=lambda: desk.now)
-    async with app.router.lifespan_context(app):
-        desk.app, desk.svc = app, app.state.svc
-        desk.ingestor = Ingestor(desk.svc, desk.tenant.api_key)
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://app") as client:
-            desk.http = client
-            yield desk
-    get_settings.cache_clear()
-
-
-@pytest.fixture
-async def desk(d: Desk):
-    assert (await d.login()).status_code == 200
-    return d
-
 
 # --------------------------------------------------------------------------- login
 
@@ -92,12 +20,13 @@ async def desk(d: Desk):
 async def test_nothing_is_served_without_a_session(d: Desk):
     d.ndr()
     await d.ingestor.cycle()
-    paths = [p for p in (await d.http.get("/openapi.json")).json()["paths"] if p.startswith("/api/ops")]
-    assert len(paths) >= 3
+    paths = [(method, p) for p, ops in (await d.http.get("/openapi.json")).json()["paths"].items()
+             if p.startswith("/api/ops") for method in ops]
+    assert len(paths) >= 7
     for cookie in (None, "", "junk", "9999999999.junk", "²." + "0" * 64, session_token(9999999999, "other password")):
         headers = {"cookie": f"{COOKIE}={cookie}".encode()} if cookie is not None else {}
-        for path in paths:
-            r = await d.http.get(path.replace("{row_id}", "ndr-1"), headers=headers)
+        for method, path in paths:
+            r = await d.http.request(method, path.replace("{row_id}", "ndr-1"), headers=headers)
             assert r.status_code == 401 and r.json() == {"detail": "log in first"}, (path, cookie)
         page = await d.http.get("/console", headers=headers)
         assert page.status_code == 303 and page.headers["location"] == "/console/login"
@@ -166,19 +95,13 @@ async def test_the_console_is_off_without_a_password(d: Desk):
 # --------------------------------------------------------------------------- list
 
 
-async def talk(desk: Desk, awb: str, *texts: str) -> None:
-    conv_id = (await desk.row(awb))["id"]
-    for text in texts:
-        await desk.svc.handle_message(conv_id, text)
-
-
 async def test_attention_first_then_chats_then_the_backlog(desk: Desk):
     old = desk.ndr(age_min=60 * 24 * 3)
     asked, quiet, booked = desk.ndr(), desk.ndr(), desk.ndr()
     await desk.ingestor.cycle()
-    await talk(desk, asked["awb"], "I want to talk to a human")
+    await desk.talk(asked["awb"], "I want to talk to a human")
     desk.now += timedelta(minutes=1)
-    await talk(desk, booked["awb"], "tomorrow evening", "yes")
+    await desk.talk(booked["awb"], "tomorrow evening", "yes")
     body = await desk.list()
     assert [r["awb"] for r in body["rows"]] == [asked["awb"], booked["awb"], quiet["awb"], old["awb"]]
     first, second, _, last = body["rows"]
@@ -239,7 +162,7 @@ async def test_eval_chats_of_other_keys_stay_apart(desk: Desk):
 async def test_detail_merges_our_events_with_the_tms_timeline(desk: Desk):
     ndr = desk.ndr()
     await desk.ingestor.cycle()
-    await talk(desk, ndr["awb"], "tomorrow evening", "yes")
+    await desk.talk(ndr["awb"], "tomorrow evening", "yes")
     body = await desk.detail(ndr["awb"])
     assert body["shipment"]["status"] == "REATTEMPT_SCHEDULED"
     assert body["shipment"]["next_attempt"] == {"date": "2026-12-24", "slot": "evening"}
@@ -266,7 +189,7 @@ async def test_the_tms_is_read_once_a_minute_and_again_after_a_write(desk: Desk)
     await desk.detail(ndr["awb"])
     assert desk.shipment_reads() == 1
     desk.now += timedelta(seconds=3)
-    await talk(desk, ndr["awb"], "tomorrow evening", "yes")
+    await desk.talk(ndr["awb"], "tomorrow evening", "yes")
     desk.shipment_reads()
     assert (await desk.detail(ndr["awb"]))["shipment"]["status"] == "REATTEMPT_SCHEDULED"
     assert desk.shipment_reads() == 1
@@ -303,12 +226,13 @@ async def test_no_raw_phone_and_no_secret_leaves_the_server(desk: Desk):
     ndr = desk.ndr()
     await desk.ingestor.cycle()
     typed = "98765 43210"
-    await talk(desk, ndr["awb"], f"call me on {typed}", "मेरा नंबर ९८७६५४३२१० है")
+    await desk.talk(ndr["awb"], f"call me on {typed}", "मेरा नंबर ९८७६५४३२१० है")
     async with desk.svc.engine.connect() as conn:
         conv = (await conn.execute(sa.select(db.conversations))).mappings().one()
         stored = (await conn.execute(sa.select(db.ndrs))).mappings().one()
     row = await desk.row(ndr["awb"])
     body = await desk.detail(ndr["awb"])
+    assert body.pop("chat_url") == f"/chat/{conv['chat_token']}"  # on purpose, and nowhere else
     text = str(row) + str(body)
     for secret in (ndr["customer"]["phone"], typed, "९८७६५४३२१०", stored["phone_enc"], stored["phone_hash"],
                    conv["chat_token"], desk.tenant.api_key):
@@ -329,7 +253,7 @@ async def test_customer_text_is_sent_as_is_and_the_page_cannot_render_it_as_html
     ndr = desk.ndr()
     await desk.ingestor.cycle()
     attack = "<img src=x onerror=alert(1)><script>alert(2)</script>"
-    await talk(desk, ndr["awb"], attack)
+    await desk.talk(ndr["awb"], attack)
     body = await desk.detail(ndr["awb"])
     assert attack in [m["text"] for m in body["messages"]]
     for script in (WEB / "static").glob("*.js"):  # text nodes only: no way to turn a string into markup
@@ -337,5 +261,5 @@ async def test_customer_text_is_sent_as_is_and_the_page_cannot_render_it_as_html
         assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser|eval\(|srcdoc", source)
     for page in WEB.glob("*.html"):  # the CSP blocks inline code, so there must be none
         assert not re.search(r"<script(?![^>]*\bsrc=)|\son\w+=|<style|\sstyle=", page.read_text())
-    for asset in ("console.js", "login.js", "console.css"):
+    for asset in ("dom.js", "console.js", "login.js", "chat.js", "console.css"):
         assert (await desk.http.get(f"/static/{asset}")).status_code == 200

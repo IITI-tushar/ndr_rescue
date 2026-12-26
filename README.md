@@ -2,7 +2,7 @@
 
 An AI agent that contacts customers on chat in their own language after a failed cash-on-delivery attempt (an NDR). It fixes what can be fixed (a new slot, a corrected address, paying online) and writes the outcome back to Dellivery's TMS. The design rules out double-booking a courier.
 
-> Status: **Day 4 of 5**. The TMS integration, live NDR intake, the conversation agent (4 languages), write-back with an outbox, the timeline, safety guards, the eval harness and the read side of the ops console are done. Human takeover, the customer chat page and metrics come next.
+> Status: **Day 4 of 5**. The TMS integration, live NDR intake, the conversation agent (4 languages), write-back with an outbox, the timeline, safety guards, the eval harness, the ops console with human takeover, and the customer chat page are done. Metrics and the one-click demo come next.
 
 ## Feature status
 | Area | Status |
@@ -11,7 +11,7 @@ An AI agent that contacts customers on chat in their own language after a failed
 | M2 TMS client: rate limit, retries + backoff, pagination, idempotent writes | Done and tested (fake + chaos + live) |
 | M3 Conversation agent: en / Hinglish / Hindi / Tamil, rules NLU + LLM classifier for what the rules miss | Done |
 | M4 Write-back + timeline: outbox before every write, verify on lost response, sweeper | Done |
-| M5 Ops console: login, live list, filters, chat + merged timeline | Read side done; takeover, manual actions and metrics next |
+| M5 Ops console: login, live list, filters, chat + merged timeline, human takeover, manual actions | Done; metrics next |
 | M6 Safety: PII masking (logs + LLM input), promise guard, STOP/opt-out | Done |
 | G1 Eval harness: 300 samples + 91 edge cases + 24 LLM cases, agent / hooks / live modes | Done |
 | G2 Brand config | Day 5 (engine already supports per-brand allowed actions) |
@@ -70,6 +70,18 @@ Extras that do not change the contract: `GET /api/eval/conversations/<id>` (stat
 - **Privacy:** phone numbers are masked on the server, including ones a customer types into the chat. Customer text is only ever added as text, and a content security policy blocks inline scripts.
 - The page refreshes every 3 s and stops while its tab is hidden, so the database can sleep.
 
+## Human takeover ([app/services/desk.py](app/services/desk.py))
+- **Take over** silences the bot at once, even in the middle of a bot turn: the reply it was preparing is dropped and logged as held back. If the customer had already confirmed a booking, that booking still counts and shows in the timeline. The customer's messages keep arriving.
+- **On a backlog row** the same button opens an empty chat, so the desk writes first.
+- **Give back to bot** drops the bot's old proposal, so a later "yes" cannot book it. If the customer then stays silent for 30 minutes, the case returns to the desk. **Close case** takes it off the attention list; it returns if the customer writes again.
+- **Reschedule, fix address, send payment link, return order** use the bot's own write path (outbox, idempotency keys, retries). The customer gets the confirmation in their language.
+- **One write per action still holds.** A double click books once. A second booking needs a reason, which is logged, and gets its own idempotency key: with the old key the TMS would replay its first answer and change nothing. An unconfirmed write that the desk replaces is never retried.
+- **STOP works during a takeover too,** and nobody can message that customer afterwards. It counts even if the TMS does not confirm the opt-out.
+- **Staff cannot promise refunds or discounts either.** The message is refused with the sentence that caused it; there is no override.
+
+## Customer chat ([app/api/chat.py](app/api/chat.py), `/chat/{token}`)
+A WhatsApp-style page behind an unguessable link, in the customer's language. It shows only the chat, the brand and the item. A chat accepts 15 messages a minute. The console shows the link under "Customer's page", because the pilot has no real WhatsApp to deliver it.
+
 ## How the TMS client stays safe ([app/tms/client.py](app/tms/client.py))
 - **Rate limit:** a sliding window per API key at 28 requests/min, under the TMS limit of 30. Priorities: writes > reads > the background poller, so polling can't starve a live conversation. A 429's `Retry-After` pauses that key.
 - **Retries:** 5xx, 429 and network errors are retried with exponential backoff plus jitter, inside a 25 s deadline. 4xx errors (`BAD_DATE`, `NOT_SERVICEABLE`, ...) are never retried.
@@ -111,16 +123,18 @@ app/services/conversations.py  persistence, outbox, timeline, opt-out registry, 
 app/services/ingest.py  live intake: poller, webhook hints, first contact
 app/services/scheduler.py  no-reply timers: one reminder, then handoff
 app/services/console.py  ops console queries, cached TMS shipment reads
+app/services/desk.py    human takeover, staff messages, manual actions
 app/api/eval.py         eval hooks
-app/api/ops.py          ops console login, pages and data
+app/api/ops.py          ops console login, pages, data and desk actions
+app/api/chat.py         customer chat page and its API
 app/api/webhooks.py     TMS webhook receiver
-app/web/                console pages, plain JS and CSS (no build step)
+app/web/                console and customer pages, plain JS and CSS (no build step)
 app/tms/client.py       TMS client (limiter, retry, pagination, idempotent writes, verify)
 app/tms/fake.py         in-memory TMS fake with chaos controls (tests, offline dev)
 app/safety.py           PII masking (logs, LLM input), promise guard
 app/crypto.py           Fernet encryption for stored keys/phones, phone hash
 evals/                  harness, 300 gold samples, 91 edge cases, 24 LLM cases
-tests/                  unit, engine, templates, chaos, hooks end to end, LLM fallback, intake, console
+tests/                  unit, engine, templates, chaos, hooks end to end, LLM fallback, intake, console, desk
 docs/                   discovery note, eval report
 ```
 

@@ -143,6 +143,7 @@ tms_writes = sa.Table(
     sa.Column("idem_key", sa.String(64), nullable=False),
     sa.Column("payload", sa.JSON, nullable=False),
     # pending -> succeeded | verified | unknown (retried by the sweeper) | rejected (4xx)
+    # superseded: the desk replaced it before it was confirmed, so it must never be retried
     sa.Column("status", sa.String(16), nullable=False, server_default="pending"),
     sa.Column("attempts", sa.Integer, nullable=False, server_default="0"),
     sa.Column("last_error", sa.Text),

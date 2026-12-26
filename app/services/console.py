@@ -4,7 +4,8 @@ A row is an NDR, joined to its conversation if it has one, so the backlog (store
 the same list as live chats. Every list is scoped to one tenant: chats started by the eval hooks belong to
 other API keys and never mix with the live ones.
 
-Nothing here returns ``phone_enc`` or the chat token, and phone numbers a customer typed are masked.
+Nothing here returns ``phone_enc``, and phone numbers a customer typed are masked. What the desk can do is in
+``app.services.desk``.
 """
 
 from __future__ import annotations
@@ -39,8 +40,19 @@ _STATE = sa.case((C.c.id.is_(None), sa.func.coalesce(N.c.contact_state, "backlog
 _LANGUAGE = sa.func.coalesce(C.c.language, N.c.preferred_language)
 _ATTENTION = sa.case((sa.or_(C.c.needs_attention, C.c.state.in_((eng.HANDOFF, eng.HUMAN))), 1), else_=0)
 _CHANGED = sa.func.coalesce(C.c.updated_at, N.c.attempted_at, N.c.ingested_at)
-_ROWS = N.outerjoin(C, C.c.ndr_row_id == N.c.id)
+ROWS = N.outerjoin(C, C.c.ndr_row_id == N.c.id)
+# STOP on one shipment silences that phone everywhere, except in eval-hook chats: the sandbox gives every NDR it
+# creates the same number (see ``Services.start_conversation``).
+OPTED_OUT = sa.or_(sa.func.coalesce(C.c.state, "") == eng.OPTED_OUT, sa.and_(
+    sa.func.coalesce(C.c.channel, "chat") != "eval", sa.exists().where(
+        db.opt_outs.c.tenant_id == N.c.tenant_id, db.opt_outs.c.phone_hash == N.c.phone_hash).correlate(N)))
 FILTERS = {"reason": N.c.reason_code, "brand": N.c.brand, "language": _LANGUAGE, "outcome": C.c.outcome}
+
+
+def row_filter(row_id: str):
+    """``row_id`` is a conversation id, or ``ndr-<n>`` for an NDR nobody has messaged."""
+    ndr_row = re.fullmatch(r"ndr-([0-9]{1,9})", row_id)
+    return N.c.id == int(ndr_row[1]) if ndr_row else C.c.id == row_id
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -83,6 +95,10 @@ class Shipments:
         shipment = entry.shipment if entry else None
         state = "ok" if fresh and not entry.failed else "unavailable" if entry and entry.failed else "loading"
         return shipment, {"state": state, "at": _iso(entry.at) if entry and shipment else None}
+
+    def cached(self, tenant_id: str, awb: str) -> dict[str, Any] | None:
+        entry = self._entries.get((tenant_id, awb))
+        return entry.shipment if entry else None
 
     async def _fetch(self, key: tuple[str, str]) -> None:
         tenant_id, awb = key
@@ -138,7 +154,7 @@ class Console:
             tenants = (await conn.execute(sa.select(t.c.id, t.c.name).order_by(t.c.created_at))).all()
             options = {}
             for name, column in FILTERS.items():
-                rows = await conn.execute(sa.select(column).select_from(_ROWS).where(
+                rows = await conn.execute(sa.select(column).select_from(ROWS).where(
                     N.c.tenant_id == tenant_id, column.is_not(None)).distinct())
                 options[name] = sorted(rows.scalars())
         return {"tenant": tenant_id, **options, "tenants": [
@@ -156,7 +172,7 @@ class Console:
             where += [FILTERS[name] == value for name, value in filters.items() if value]
             if q and q.strip():
                 where.append(N.c.awb.icontains(q.strip(), autoescape=True))
-            g = sa.select(_STATE.label("state"), _ATTENTION.label("attention")).select_from(_ROWS).where(*where).subquery()
+            g = sa.select(_STATE.label("state"), _ATTENTION.label("attention")).select_from(ROWS).where(*where).subquery()
             counts = (await conn.execute(sa.select(g.c.state, g.c.attention, sa.func.count()).group_by(
                 g.c.state, g.c.attention))).all()
             if state == ATTENTION:
@@ -168,7 +184,7 @@ class Console:
                 N.c.customer_name, N.c.city, N.c.attempt_no, _STATE.label("state"), _LANGUAGE.label("language"),
                 C.c.outcome, _ATTENTION.label("attention"), C.c.attention_reason, C.c.channel,
                 _CHANGED.label("changed_at"), last_message.label("last_message"),
-            ).select_from(_ROWS).where(*where).order_by(
+            ).select_from(ROWS).where(*where).order_by(
                 _ATTENTION.desc(), sa.case((C.c.id.is_(None), 1), else_=0), _CHANGED.desc(), N.c.id.desc(), C.c.id,
             ).limit(per_page).offset((page - 1) * per_page))).mappings().all()
 
@@ -193,10 +209,7 @@ class Console:
     # ------------------------------------------------------------------ one shipment
 
     async def detail(self, row_id: str) -> dict[str, Any]:
-        """``row_id`` is a conversation id, or ``ndr-<n>`` for an NDR nobody has messaged. If the bot has
-        messaged it since, the answer is that conversation (with its own id)."""
-        ndr_row = re.fullmatch(r"ndr-([0-9]{1,9})", row_id)
-        where = N.c.id == int(ndr_row[1]) if ndr_row else C.c.id == row_id
+        """If an ``ndr-<n>`` row was messaged since, the answer is that conversation (with its own id)."""
         m = db.messages
         async with self.svc.engine.connect() as conn:
             r = (await conn.execute(sa.select(
@@ -205,8 +218,8 @@ class Console:
                 N.c.customer_name, N.c.phone_masked, N.c.address, N.c["items"].label("goods"), C.c.id.label("conv_id"),
                 C.c.channel, C.c.outcome, C.c.attention_reason, C.c.first_contact_at, C.c.reminder_sent_at,
                 C.c.handoff_at, C.c.resolved_at, _STATE.label("state"), _LANGUAGE.label("language"),
-                _ATTENTION.label("attention"),
-            ).select_from(_ROWS).where(where).order_by(C.c.created_at.desc()).limit(1))).mappings().first()
+                _ATTENTION.label("attention"), C.c.human_takeover, C.c.chat_token, OPTED_OUT.label("opted_out"),
+            ).select_from(ROWS).where(row_filter(row_id)).order_by(C.c.created_at.desc()).limit(1))).mappings().first()
             if r is None:
                 raise NotFound("no such shipment")
             messages = (await conn.execute(sa.select(m).where(m.c.conversation_id == r["conv_id"]).order_by(
@@ -215,10 +228,11 @@ class Console:
         writes = [e["at"] for e in events if e["type"] in ("TMS_WRITE_OK", "TMS_WRITE_VERIFIED")]
         ship, tms = self.shipments.get(r["tenant_id"], r["awb"], parse_iso(writes[-1]) if writes else None)
         ship = ship or {}
-        return mask_phones({
+        body = mask_phones({
             "id": r["conv_id"] or f"ndr-{r['ndr_row_id']}", "contacted": r["conv_id"] is not None,
             "state": r["state"], "language": r["language"], "outcome": r["outcome"],
             "attention": bool(r["attention"]), "attention_reason": r["attention_reason"], "test": r["channel"] == "eval",
+            "human": bool(r["human_takeover"]), "opted_out": bool(r["opted_out"] or ship.get("opted_out")),
             "first_contact_at": _iso(r["first_contact_at"]), "reminder_sent_at": _iso(r["reminder_sent_at"]),
             "handoff_at": _iso(r["handoff_at"]), "resolved_at": _iso(r["resolved_at"]),
             "shipment": {
@@ -237,6 +251,9 @@ class Console:
                          for x in messages],
             "timeline": _merge(events, ship.get("timeline") or []),
         })
+        # The only way to reach the customer's page: there is no real WhatsApp to deliver the link in the pilot.
+        body["chat_url"] = f"/chat/{r['chat_token']}" if r["chat_token"] else None
+        return body
 
 
 def _merge(ours: list[dict[str, Any]], tms: list[dict[str, Any]]) -> list[dict[str, Any]]:

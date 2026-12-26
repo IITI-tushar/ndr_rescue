@@ -172,6 +172,14 @@ async def _execute(ctx: Ctx, tms: TMSClient, awb: str, ndr_id: str, d: Decision,
 
 def _after_failure(ctx: Ctx, d: Decision, failed: Action, code: str | None, succeeded: list[str],
                    result: TurnResult, link: str | None) -> Decision:
+    if failed.type == "opt_out":
+        # The customer said STOP: they are opted out whatever the TMS answers. Someone checks the TMS side.
+        texts, keys = _render(d)
+        result.texts, result.keys = texts, keys
+        d.attention = "write_unknown" if code == "UNKNOWN" else "write_failed"
+        return d
+    if code == "UNKNOWN":
+        ctx.done.add(failed.type)  # it may still land: a different request now is a change, so it goes to a person
     err = engine.on_write_error(ctx, failed, code, d.lang)
     kept = [r for r in d.replies if _REPLY_ACTION.get(r.key) in succeeded]
     err.replies = kept + err.replies

@@ -50,6 +50,10 @@ class UpstreamUnavailable(Exception):
     pass
 
 
+class OptedOut(Exception):
+    """This customer said STOP. Nobody may message them, the desk included."""
+
+
 class AlreadyContacted(Exception):
     """Someone else (webhook, poller, eval hook, another process) already opened this NDR's conversation."""
 
@@ -143,7 +147,8 @@ class Services:
     async def start_conversation(self, api_key: str, awb: str, *, channel: str = "eval", source: str = "eval",
                                  suppress_settled: bool = False,
                                  use_phone_registry: bool | None = None,
-                                 first_contact: bool = False, ndr: dict[str, Any] | None = None) -> tuple[str, list[str]]:
+                                 first_contact: bool = False, ndr: dict[str, Any] | None = None,
+                                 human: bool = False) -> tuple[str, list[str]]:
         """Fetch the NDR + shipment, create the conversation and send the opener.
 
         The TMS's per-shipment ``opted_out`` always wins. The phone-hash registry (STOP on one shipment
@@ -154,6 +159,9 @@ class Services:
         ``first_contact`` is the background intake: it only uses spare TMS capacity, and raises
         ``AlreadyContacted`` unless the stored NDR is still waiting for its first message. It passes the
         ``ndr`` event it has just read, which saves a call. The shipment is always read fresh.
+
+        ``human`` opens the chat for the desk: no opener, and the bot is silent from the start. Raises
+        ``OptedOut``, or ``AlreadyContacted`` if the bot was faster.
         """
         if use_phone_registry is None:
             use_phone_registry = source != "eval"
@@ -190,7 +198,13 @@ class Services:
             ctx.state = eng.SUPPRESSED
 
         conv_id = secrets.token_hex(16)
-        result = start_turn(ctx)
+        if human:
+            if opted_out:
+                raise OptedOut(awb)
+            ctx.state = eng.HUMAN
+            result = TurnResult(lang=ctx.lang, events=[("TAKEOVER", {})])
+        else:
+            result = start_turn(ctx)
         texts = self._guard(result.texts, ctx.lang)
 
         async with self._upsert_lock, self.engine.begin() as conn:
@@ -204,6 +218,8 @@ class Services:
             claim = sa.update(t).where(t.c.id == ndr_row_id).values(contact_state="started")
             if first_contact:
                 claim = claim.where(t.c.contact_state == "new")
+            elif human:
+                claim = claim.where(sa.func.coalesce(t.c.contact_state, "backlog") != "started")
             if (await conn.execute(claim)).rowcount == 0:
                 raise AlreadyContacted(awb)
             now = self.clock()
@@ -211,7 +227,8 @@ class Services:
                 id=conv_id, tenant_id=tenant_id, ndr_row_id=ndr_row_id, awb=awb, ndr_id=ndr["ndr_id"],
                 brand=ndr.get("brand"), reason_code=ndr.get("reason_code"), channel=channel,
                 chat_token=secrets.token_urlsafe(16), state=ctx.state, language=ctx.lang, ctx=ctx.to_json(),
-                draft=ctx.draft, first_contact_at=now if texts else None, last_bot_at=now if texts else None,
+                draft=ctx.draft, human_takeover=human,
+                first_contact_at=now if texts else None, last_bot_at=now if texts else None,
                 created_at=now, updated_at=now))
             await self._log_many(conn, tenant_id, awb, conv_id, result.events)
             await self._store_out(conn, tenant_id, awb, conv_id, texts, ctx.lang, result.keys)
@@ -256,13 +273,14 @@ class Services:
         await self.log_event(conn, tenant_id, awb, conv_id, "MSG_IN", {"preview": mask_text(text)[:80]})
 
     async def _store_out(self, conn, tenant_id: str, awb: str, conv_id: str, texts: list[str], lang: str,
-                         keys: list[str] | None = None) -> None:
+                         keys: list[str] | None = None, *, author: str = "bot") -> None:
         for i, text in enumerate(texts):
             key = keys[i] if keys and i < len(keys) else None
             await conn.execute(sa.insert(db.messages).values(
-                conversation_id=conv_id, direction="out", author="bot", text=text, language=lang,
+                conversation_id=conv_id, direction="out", author=author, text=text, language=lang,
                 meta={"key": key} if key else None, created_at=self.clock()))
-            await self.log_event(conn, tenant_id, awb, conv_id, "MSG_OUT", {"preview": mask_text(text)[:80]})
+            await self.log_event(conn, tenant_id, awb, conv_id, "HUMAN_MSG" if author == "human" else "MSG_OUT",
+                                 {"preview": mask_text(text)[:80]})
 
     def _guard(self, texts: list[str], lang: str) -> list[str]:  # noqa: D401
         """Last line of defence: nothing that promises a discount/refund ever leaves the building."""
@@ -284,7 +302,10 @@ class Services:
 
     def _ctx(self, row) -> eng.Ctx:
         today, hour = self.now_ist()
-        return eng.Ctx.from_json(row["ctx"], today=today, now_hour=hour)
+        ctx = eng.Ctx.from_json(row["ctx"], today=today, now_hour=hour)
+        if row["human_takeover"]:  # the column decides; a bot turn that was running may have saved another state
+            ctx.state = eng.HUMAN
+        return ctx
 
     async def handle_message(self, conv_id: str, text: str) -> list[str]:
         async with self.lock(conv_id):
@@ -368,21 +389,44 @@ class Services:
 
     async def _finish(self, row, ctx: eng.Ctx, result: TurnResult, pending: list, *, incoming: str | None,
                       lang_before: str) -> list[str]:
+        """Store a finished bot turn and return what the customer gets.
+
+        A takeover does not wait for a running turn (that can take as long as the TMS does). So the turn looks
+        once more here, with the row locked: if the desk took over meanwhile, the reply is dropped and only
+        what really happened (the customer's message, a TMS write) is recorded. Only the one confirmation
+        after a STOP still goes out, and that also ends the takeover.
+        """
+        async with self.engine.begin() as conn:
+            t, now = db.conversations, self.clock()
+            await conn.execute(sa.update(t).where(t.c.id == row["id"]).values(updated_at=now))  # locks the row
+            taken = (await conn.execute(sa.select(t.c.human_takeover).where(t.c.id == row["id"]))).scalar()
+            texts = await self._store_turn(conn, row, ctx, result, pending, incoming, lang_before, now,
+                                           silent=bool(taken) and ctx.state != eng.OPTED_OUT)
+        self.activity.set()
+        return texts
+
+    async def _store_turn(self, conn, row, ctx: eng.Ctx, result: TurnResult, pending: list, incoming: str | None,
+                          lang_before: str, now: datetime, *, silent: bool) -> list[str]:
         tenant_id, awb, conv_id = row["tenant_id"], row["awb"], row["id"]
         texts = self._guard(result.texts, ctx.lang)
-        now = self.clock()
+        held, texts = (texts, []) if silent else ([], texts)
         fields: dict[str, Any] = dict(
-            state=ctx.state, language=ctx.lang, draft=ctx.draft, ctx=ctx.to_json(), updated_at=now)
+            state=eng.HUMAN if silent else ctx.state, language=ctx.lang, draft=ctx.draft, ctx=ctx.to_json())
         if incoming is not None:
             fields["last_customer_at"] = now
         if texts:
             fields["last_bot_at"] = now
-        if any(k == "reminder" for k in result.keys):
+        if texts and "reminder" in result.keys:
             fields["reminder_sent_at"] = now
         if ctx.state == eng.HANDOFF and row["handoff_at"] is None:
             fields["handoff_at"] = now
         if ctx.state in (eng.RESOLVED, eng.OPTED_OUT, eng.CLOSED) and row["resolved_at"] is None:
             fields["resolved_at"] = now
+        if ctx.state == eng.OPTED_OUT and row["state"] != eng.OPTED_OUT:  # nobody can write to them now: nothing left to do
+            fields.update(human_takeover=False, needs_attention=False, attention_reason=None)
+        elif incoming is not None and ctx.state == eng.CLOSED and row["state"] == eng.CLOSED:
+            fields.update(needs_attention=True,  # the bot stays silent in a closed chat, so a person has to look
+                          attention_reason=row["attention_reason"] or "wrote_after_close")
         if result.attention:
             fields.update(needs_attention=True, attention_reason=result.attention)
         okay = [w for w in result.writes if w.get("ok")]
@@ -391,17 +435,16 @@ class Services:
             fields["outcome_detail"] = {"writes": [{k: w.get(k) for k in ("action", "replayed", "verified")}
                                                    for w in okay]}
 
-        async with self.engine.begin() as conn:
-            if incoming is not None:
-                await self._store_in(conn, tenant_id, awb, conv_id, incoming, lang_before)
-            await self._log_many(conn, tenant_id, awb, conv_id, result.events)
-            await self._log_many(conn, tenant_id, awb, conv_id, pending)
-            await self._store_out(conn, tenant_id, awb, conv_id, texts, ctx.lang, result.keys)
-            await conn.execute(sa.update(db.conversations).where(db.conversations.c.id == conv_id).values(**fields))
-            if any(w["action"] == "opt_out" and w.get("ok") for w in result.writes) or (
-                    ctx.state == eng.OPTED_OUT and "opt_out" in ctx.done):
-                await self._register_opt_out(conn, tenant_id, awb, row["ndr_row_id"])
-        self.activity.set()
+        if incoming is not None:
+            await self._store_in(conn, tenant_id, awb, conv_id, incoming, lang_before)
+        await self._log_many(conn, tenant_id, awb, conv_id, result.events)
+        await self._log_many(conn, tenant_id, awb, conv_id, pending)
+        for text in held:
+            await self.log_event(conn, tenant_id, awb, conv_id, "BOT_REPLY_HELD", {"preview": mask_text(text)[:80]})
+        await self._store_out(conn, tenant_id, awb, conv_id, texts, ctx.lang, result.keys)
+        await conn.execute(sa.update(db.conversations).where(db.conversations.c.id == conv_id).values(**fields))
+        if ctx.state == eng.OPTED_OUT:  # also when the TMS write failed: the customer's word counts, not its answer
+            await self._register_opt_out(conn, tenant_id, awb, row["ndr_row_id"])
         return texts
 
     async def _register_opt_out(self, conn, tenant_id: str, awb: str, ndr_row_id: int) -> None:
@@ -468,26 +511,45 @@ class Services:
             updated = row["updated_at"]
             if updated is not None and updated.replace(tzinfo=updated.tzinfo or utcnow().tzinfo).timestamp() > cutoff:
                 continue
-            try:
-                api_key = await self._api_key(row["tenant_id"])
-            except NotFound:
-                continue
-            pending: list = []
-            tms = self.tms(api_key, hook=self._outbox_hook(row["tenant_id"], row["conversation_id"] or "",
-                                                          row["ndr_id"] or "", pending))
-            payload = dict(row["payload"])
-            scope = payload.pop("scope", row["ndr_id"] or "")
-            try:
-                await _replay(tms, row["action"], row["awb"], payload, scope)
-                resolved += 1
-            except TMSError as exc:
-                log.warning("outbox retry for %s still failing: %s", row["action"], type(exc).__name__)
-            finally:
-                if self.http is None:
-                    await tms.aclose()
-            async with self.engine.begin() as conn:
-                await self._log_many(conn, row["tenant_id"], row["awb"], row["conversation_id"], pending)
+            # Under the chat's lock: the desk may be replacing this very write with another one.
+            async with self.lock(row["conversation_id"] or f"outbox-{row['id']}"):
+                resolved += await self._retry_write(row)
         return resolved
+
+    async def _retry_write(self, row) -> bool:
+        t, c = db.tms_writes, db.conversations
+        async with self.engine.connect() as conn:
+            status = (await conn.execute(sa.select(t.c.status).where(t.c.id == row["id"]))).scalar()
+        if status not in ("pending", "unknown"):
+            return False
+        try:
+            api_key = await self._api_key(row["tenant_id"])
+        except NotFound:
+            return False
+        pending: list = []
+        tms = self.tms(api_key, hook=self._outbox_hook(row["tenant_id"], row["conversation_id"] or "",
+                                                      row["ndr_id"] or "", pending))
+        payload = dict(row["payload"])
+        scope = payload.pop("scope", row["ndr_id"] or "")
+        done = False
+        try:
+            await _replay(tms, row["action"], row["awb"], payload, scope)
+            done = True
+        except TMSError as exc:
+            log.warning("outbox retry for %s still failing: %s", row["action"], type(exc).__name__)
+        finally:
+            if self.http is None:
+                await tms.aclose()
+        async with self.engine.begin() as conn:
+            await self._log_many(conn, row["tenant_id"], row["awb"], row["conversation_id"], pending)
+            if done:  # what the desk was asked to watch has sorted itself out
+                action = "address_update" if row["action"] == "address" else row["action"]
+                await conn.execute(sa.update(c).where(c.c.id == row["conversation_id"]).values(
+                    outcome=action))
+                await conn.execute(sa.update(c).where(
+                    c.c.id == row["conversation_id"], c.c.attention_reason == "write_unknown").values(
+                    needs_attention=False, attention_reason=None))
+        return done
 
     # ------------------------------------------------------------------ reads (eval extras, console)
 
