@@ -39,6 +39,10 @@ from app.tms.client import AttemptInfo, Priority, key_fingerprint
 
 log = logging.getLogger("conversations")
 
+# Chats that are not with a real customer. The sandbox gives every NDR it creates the same phone number, so one STOP in
+# a test would otherwise silence every later one: these do not look at the phone-level opt-out list.
+TEST_CHANNELS = ("eval", "demo", "sim")
+UNTIMED_CHANNELS = ("eval", "sim")  # no no-reply timers: see ``Services.timer_due``
 TERMINAL_STATES = {eng.RESOLVED, eng.OPTED_OUT, eng.CLOSED, eng.HANDOFF, eng.SUPPRESSED}
 
 
@@ -152,9 +156,7 @@ class Services:
         """Fetch the NDR + shipment, create the conversation and send the opener.
 
         The TMS's per-shipment ``opted_out`` always wins. The phone-hash registry (STOP on one shipment
-        silences that phone everywhere) applies to proactive outreach only, not to eval-hook starts: the
-        sandbox gives every NDR it creates the same phone number, so one STOP test would otherwise
-        silence every later test conversation on that key.
+        silences that phone everywhere) does not apply to ``TEST_CHANNELS``.
 
         ``first_contact`` is the background intake: it only uses spare TMS capacity, and raises
         ``AlreadyContacted`` unless the stored NDR is still waiting for its first message. It passes the
@@ -164,7 +166,7 @@ class Services:
         ``OptedOut``, or ``AlreadyContacted`` if the bot was faster.
         """
         if use_phone_registry is None:
-            use_phone_registry = source != "eval"
+            use_phone_registry = channel not in TEST_CHANNELS
         tenant_id = await self.upsert_tenant(api_key)
         priority = Priority.POLL if first_contact else Priority.READ
         tms = self.tms(api_key, deadline_s=BACKGROUND_DEADLINE_S if first_contact else None)
@@ -320,7 +322,7 @@ class Services:
             tms = self.tms(await self._api_key(tenant_id), hook=hook,
                            observer=lambda a: pending_events.append(self._attempt_event(a)) if a.idem_key else None)
             try:
-                classifier = self._classifier(conv_id) if self.llm is not None else None
+                classifier = self._classifier(conv_id) if self.llm is not None and row["channel"] != "sim" else None
                 result = await run_turn(ctx, tms, awb, ndr_id, text, classifier=classifier)
             finally:
                 if self.http is None:
@@ -361,9 +363,12 @@ class Services:
         """When the no-reply timer of this conversation fires. None: nothing to wait for.
 
         Eval-hook conversations have no timers: a grader may pause between turns, and a handoff would
-        silence the bot in the middle of the test.
+        silence the bot in the middle of the test. Simulated customers fire theirs themselves.
         """
-        if row["channel"] == "eval" or row["human_takeover"] or row["state"] not in (eng.AWAIT_INFO, eng.AWAIT_CONFIRM):
+        return None if row["channel"] in UNTIMED_CHANNELS else self._silence_ends(row)
+
+    def _silence_ends(self, row) -> datetime | None:
+        if row["human_takeover"] or row["state"] not in (eng.AWAIT_INFO, eng.AWAIT_CONFIRM):
             return None
         last_bot, last_customer = as_utc(row["last_bot_at"]), as_utc(row["last_customer_at"])
         if last_bot is None or (last_customer is not None and last_customer > last_bot):
@@ -372,13 +377,14 @@ class Services:
         s = self.settings
         return last_bot + timedelta(seconds=s.handoff_after_sec if reminded else s.reminder_after_sec)
 
-    async def run_timer(self, conv_id: str) -> bool:
-        """Send the one reminder, or hand over to ops, if that is (still) due. Re-checked under the lock."""
+    async def run_timer(self, conv_id: str, *, skip_wait: bool = False) -> bool:
+        """Send the one reminder, or hand over to ops, if that is (still) due. Re-checked under the lock.
+        ``skip_wait``: do it now, for demo and simulated chats."""
         async with self.lock(conv_id):
             async with self.engine.connect() as conn:
                 row = await self._load(conn, conv_id)
-            due, now = self.timer_due(row), self.clock()
-            if due is None or due > now:
+            due, now = self._silence_ends(row) if skip_wait else self.timer_due(row), self.clock()
+            if due is None or (due > now and not skip_wait):
                 return False
             ctx = self._ctx(row)
             # After a long outage a reminder would arrive out of the blue: give the case to a person instead.
@@ -545,7 +551,7 @@ class Services:
             if done:  # what the desk was asked to watch has sorted itself out
                 action = "address_update" if row["action"] == "address" else row["action"]
                 await conn.execute(sa.update(c).where(c.c.id == row["conversation_id"]).values(
-                    outcome=action))
+                    outcome=action, resolved_at=sa.func.coalesce(c.c.resolved_at, self.clock())))
                 await conn.execute(sa.update(c).where(
                     c.c.id == row["conversation_id"], c.c.attention_reason == "write_unknown").values(
                     needs_attention=False, attention_reason=None))

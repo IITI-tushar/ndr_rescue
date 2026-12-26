@@ -1,6 +1,7 @@
 "use strict";
 const form = document.getElementById("login");
 const error = document.getElementById("error");
+const next = new URLSearchParams(location.search).get("next");
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -14,7 +15,7 @@ form.addEventListener("submit", async (event) => {
       body: JSON.stringify({ password: document.getElementById("password").value }),
     });
     if (res.ok) {
-      location.replace("/console");
+      location.replace(["/demo", "/console/metrics"].includes(next) ? next : "/console"); // never to another site
       return;
     }
     const body = await res.json().catch(() => ({}));

@@ -29,7 +29,7 @@ services:
       - key: OUTBOX_SWEEP_S
         value: "30"
       - key: SCHEDULER_ENABLED     # poll + webhook intake and reminders, for the TMS_API_KEY tenant only
-        value: "false"
+        value: "true"
       - key: LLM_FALLBACK_ENABLED
         value: "true"             # only runs when GROQ_API_KEY is set
       - key: GROQ_API_KEY

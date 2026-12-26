@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metrics · NDR desk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/console.css">
+<script src="/static/dom.js" defer></script>
+<script src="/static/labels.js" defer></script>
+<script src="/static/metrics.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <h1>NDR desk</h1>
+  <nav class="tabs" aria-label="Pages">
+    <a href="/console">Shipments</a>
+    <a href="/console/metrics" aria-current="page">Metrics</a>
+    <a href="/demo">Demo</a>
+  </nav>
+  <span id="live" class="live" role="status">Connecting</span>
+</header>
+<main class="report">
+  <form id="filters" class="period">
+    <label>Account <select id="tenant"></select></label>
+    <label>Failed from <input id="since" type="date"></label>
+    <label>to <input id="until" type="date"></label>
+    <label>Reason <select id="reason"></select></label>
+    <label>Brand <select id="brand"></select></label>
+    <label>Language <select id="language"></select></label>
+  </form>
+  <div id="numbers"></div>
+</main>
+<noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

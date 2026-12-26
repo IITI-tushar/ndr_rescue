@@ -153,7 +153,7 @@ async def test_eval_chats_of_other_keys_stay_apart(desk: Desk):
     assert [t["label"] for t in options["tenants"]][0] == "Live shipments" and len(options["tenants"]) == 2
     other = next(t["id"] for t in options["tenants"] if t["id"] != options["tenant"])
     rows = (await desk.list(tenant=other))["rows"]
-    assert [r["awb"] for r in rows] == [theirs["awb"]] and rows[0]["test"]
+    assert [r["awb"] for r in rows] == [theirs["awb"]] and rows[0]["mark"] == "test"
 
 
 # --------------------------------------------------------------------------- one shipment

@@ -11,6 +11,8 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY app ./app
+# The sample customers, for "Simulate customers" on /demo.
+COPY evals/data ./evals/data
 RUN useradd --create-home --uid 10001 appuser && chown appuser /srv
 USER appuser
 

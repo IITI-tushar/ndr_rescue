@@ -2,7 +2,7 @@
 
 An AI agent that contacts customers on chat in their own language after a failed cash-on-delivery attempt (an NDR). It fixes what can be fixed (a new slot, a corrected address, paying online) and writes the outcome back to Dellivery's TMS. The design rules out double-booking a courier.
 
-> Status: **Day 4 of 5**. The TMS integration, live NDR intake, the conversation agent (4 languages), write-back with an outbox, the timeline, safety guards, the eval harness, the ops console with human takeover, and the customer chat page are done. Metrics and the one-click demo come next.
+> Status: **Day 4 of 5**. The TMS integration, live NDR intake, the conversation agent (4 languages), write-back with an outbox, the timeline, safety guards, the eval harness, the ops console with human takeover, the metrics, the customer chat page and the one-click demo are done.
 
 ## Feature status
 | Area | Status |
@@ -11,9 +11,9 @@ An AI agent that contacts customers on chat in their own language after a failed
 | M2 TMS client: rate limit, retries + backoff, pagination, idempotent writes | Done and tested (fake + chaos + live) |
 | M3 Conversation agent: en / Hinglish / Hindi / Tamil, rules NLU + LLM classifier for what the rules miss | Done |
 | M4 Write-back + timeline: outbox before every write, verify on lost response, sweeper | Done |
-| M5 Ops console: login, live list, filters, chat + merged timeline, human takeover, manual actions | Done; metrics next |
+| M5 Ops console: login, live list, filters, chat + merged timeline, human takeover, manual actions, metrics | Done |
 | M6 Safety: PII masking (logs + LLM input), promise guard, STOP/opt-out | Done |
-| G1 Eval harness: 300 samples + 91 edge cases + 24 LLM cases, agent / hooks / live modes | Done |
+| G1 Eval harness: 300 samples + 91 edge cases + 24 LLM cases, agent / hooks / live modes; ₹ per rescue on the metrics page | Done |
 | G2 Brand config | Day 5 (engine already supports per-brand allowed actions) |
 
 ## Eval results ([docs/eval_report.md](docs/eval_report.md))
@@ -79,6 +79,28 @@ Extras that do not change the contract: `GET /api/eval/conversations/<id>` (stat
 - **STOP works during a takeover too,** and nobody can message that customer afterwards. It counts even if the TMS does not confirm the opt-out.
 - **Staff cannot promise refunds or discounts either.** The message is refused with the sentence that caused it; there is no override.
 
+## Metrics ([app/services/metrics.py](app/services/metrics.py), `/console/metrics`)
+Filters: account, day the delivery failed (IST), reason, brand, language. Everything is counted per failed delivery.
+
+| Number | Meaning |
+|---|---|
+| Contacted | a first message went out |
+| Replied | the customer wrote back |
+| **Rescued %** | contacted deliveries with a new slot, a corrected address or a payment link **confirmed by the TMS**, and no return confirmed after it. It does not mean delivered: the TMS sandbox has no delivery result. |
+| Resolved | rescued, returned, opted out or closed |
+| Time to resolve | median, and the time 9 in 10 stay under, from the failed attempt to the first outcome |
+| Contacted within 30 min | from the failed attempt to the first message, as a share of those contacted |
+| Cost per rescue | (messages sent × `WHATSAPP_INR_PER_MSG` + language model cost) ÷ rescued. Hosting is not included. |
+
+- Every message is counted as billed, although WhatsApp may give some free. The default of ₹0.145 is a provider's price for a utility message in India; check the current rate card before quoting it. The pilot's web chat itself costs nothing.
+- Eval runs on the live key are left out. An unconfirmed TMS write counts as "with the desk" until it is confirmed.
+
+## Demo ([app/services/demo.py](app/services/demo.py), `/demo`)
+- **Start a chat:** pick a reason and a language. The app creates a failed delivery in the real TMS sandbox and shows the customer's chat and the desk side by side. Needs the console login.
+- **Customer stays silent** skips the wait: the first click sends the one reminder, the second hands the case to the desk.
+- **Simulate 20 customers** replays sample conversations through the same code, in a few minutes. They never use the language model's free quota.
+- Demo chats and simulated customers each get a TMS account of their own, created on first use. They never appear in the live list or numbers, and do not use up the live account's rate limit. In the console and the metrics, pick them under Account.
+
 ## Customer chat ([app/api/chat.py](app/api/chat.py), `/chat/{token}`)
 A WhatsApp-style page behind an unguessable link, in the customer's language. It shows only the chat, the brand and the item. A chat accepts 15 messages a minute. The console shows the link under "Customer's page", because the pilot has no real WhatsApp to deliver it.
 
@@ -98,6 +120,7 @@ cp .env.example .env            # fill in TMS_API_KEY; leave DATABASE_URL unset 
 .venv/bin/python -m evals.run --set all                 # samples + edge cases, every weekday
 .venv/bin/python -m evals.run --set all --mode hooks    # same, through the HTTP eval hooks
 .venv/bin/python -m evals.run --set samples --mode live --app-url http://localhost:8000 --limit 14  # real sandbox
+.venv/bin/python -m scripts.deploy_check https://your-app.onrender.com  # after a deploy: login, demo, metrics, webhook
 .venv/bin/python -m scripts.tms_smoke         # live check against the TMS sandbox (~8 requests)
 .venv/bin/uvicorn app.main:app --reload       # http://localhost:8000/healthz
 .venv/bin/uvicorn --factory app.tms.fake:factory --port 8100   # offline fake TMS, key fk_local_dev_key
@@ -124,6 +147,8 @@ app/services/ingest.py  live intake: poller, webhook hints, first contact
 app/services/scheduler.py  no-reply timers: one reminder, then handoff
 app/services/console.py  ops console queries, cached TMS shipment reads
 app/services/desk.py    human takeover, staff messages, manual actions
+app/services/metrics.py  the numbers on the metrics page
+app/services/demo.py    demo chats and simulated customers
 app/api/eval.py         eval hooks
 app/api/ops.py          ops console login, pages, data and desk actions
 app/api/chat.py         customer chat page and its API
@@ -134,7 +159,7 @@ app/tms/fake.py         in-memory TMS fake with chaos controls (tests, offline d
 app/safety.py           PII masking (logs, LLM input), promise guard
 app/crypto.py           Fernet encryption for stored keys/phones, phone hash
 evals/                  harness, 300 gold samples, 91 edge cases, 24 LLM cases
-tests/                  unit, engine, templates, chaos, hooks end to end, LLM fallback, intake, console, desk
+tests/                  unit, engine, templates, chaos, hooks end to end, LLM fallback, intake, console, desk, metrics, demo
 docs/                   discovery note, eval report
 ```
 

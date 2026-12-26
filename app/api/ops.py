@@ -1,6 +1,6 @@
-"""Ops console: login, the page, and the JSON it polls.
+"""Ops console: login, the pages, and the JSON they poll.
 
-    GET  /console                       the page (redirects to the login page without a session)
+    GET  /console, /console/metrics, /demo   the pages (they redirect to the login page without a session)
     GET  /console/login, POST the same  {"password"} -> session cookie
     POST /console/logout
     GET  /api/ops/filters               what the filter boxes offer
@@ -10,6 +10,11 @@
     POST /api/ops/conversations/{id}/case      {"do": "take_over" | "release" | "close"}
     POST /api/ops/conversations/{id}/messages  {"text"}: write to the customer
     POST /api/ops/conversations/{id}/actions   {"action", ...}: reschedule, fix the address, ...
+    GET  /api/ops/metrics               the numbers, with the list's filters and a period
+    GET  /api/ops/demo                  how far the simulated customers are
+    POST /api/ops/demo/chats            {"reason", "language"}: a fresh sandbox NDR and its chat
+    POST /api/ops/demo/chats/{id}/silence    the customer does not answer: reminder, then handoff
+    POST /api/ops/demo/simulation       {"customers"}
 
 One shared password (``OPS_PASSWORD``; the console is off without it) and a signed, expiring cookie. Every
 ``/api/ops`` route gets the session check from its router, so a new route cannot forget it. Every change is a POST
@@ -32,7 +37,8 @@ from pydantic import BaseModel, Field
 
 from app.crypto import session_token, session_valid
 from app.services.console import STATES
-from app.services.conversations import NotFound
+from app.services.conversations import NotFound, UpstreamUnavailable
+from app.services.demo import CUSTOMERS
 from app.services.desk import Refused, bookable
 
 WEB = Path(__file__).resolve().parent.parent / "web"
@@ -47,6 +53,9 @@ PAGE_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
+
+
+DEMO_HEADERS = {**PAGE_HEADERS, "Content-Security-Policy": f"{PAGE_HEADERS['Content-Security-Policy']}; frame-src 'self'"}
 
 
 class LoginGuard:
@@ -93,6 +102,15 @@ def require_session(request: Request, response: Response) -> None:
 # --------------------------------------------------------------------------- pages and login
 
 pages = APIRouter(prefix="/console", include_in_schema=False)
+demo_pages = APIRouter(include_in_schema=False)
+
+
+def _page(request: Request, name: str, headers: dict[str, str] = PAGE_HEADERS):
+    if _logged_in(request):
+        return FileResponse(WEB / name, headers=headers)
+    path = request.url.path  # one of our own routes, so it is safe to send the browser back there
+    return RedirectResponse("/console/login" + (f"?next={path}" if path != "/console" else ""), 303,
+                            headers={"Cache-Control": "no-store"})
 
 
 class LoginBody(BaseModel):
@@ -101,9 +119,17 @@ class LoginBody(BaseModel):
 
 @pages.get("")
 async def console_page(request: Request):
-    if not _logged_in(request):
-        return RedirectResponse("/console/login", 303, headers={"Cache-Control": "no-store"})
-    return FileResponse(WEB / "console.html", headers=PAGE_HEADERS)
+    return _page(request, "console.html")
+
+
+@pages.get("/metrics")
+async def metrics_page(request: Request):
+    return _page(request, "metrics.html")
+
+
+@demo_pages.get("/demo")
+async def demo_page(request: Request):
+    return _page(request, "demo.html", DEMO_HEADERS)
 
 
 @pages.get("/login")
@@ -230,3 +256,58 @@ async def act(row_id: str, body: ActionBody, request: Request) -> dict[str, str]
             pincode=body.pincode, reason=body.reason)}
     except (NotFound, Refused) as exc:
         raise _refusal(exc) from exc
+
+
+# --------------------------------------------------------------------------- metrics
+
+
+@api.get("/metrics")
+async def metrics(
+    request: Request, tenant: Text = None, reason: Text = None,
+    brand: Annotated[str | None, Query(max_length=100)] = None, language: Text = None,
+    since: dt.date | None = None, until: dt.date | None = None,
+):
+    return await request.app.state.metrics.read(tenant_id=tenant, since=since, until=until, reason=reason, brand=brand,
+                                                language=language)
+
+
+# --------------------------------------------------------------------------- demo
+
+
+class DemoChat(BaseModel):
+    reason: Literal["CUSTOMER_NOT_REACHABLE", "ADDRESS_ISSUE", "COD_NOT_READY", "CUSTOMER_REFUSED",
+                    "FUTURE_DELIVERY_REQUESTED"]
+    language: Literal[tuple(CUSTOMERS)]
+
+
+class Simulation(BaseModel):
+    customers: int = Field(20, ge=1, le=50)
+
+
+@api.get("/demo")
+async def demo_status(request: Request):
+    return request.app.state.demo.simulation
+
+
+@api.post("/demo/chats")
+async def demo_chat(body: DemoChat, request: Request) -> dict[str, str]:
+    try:
+        return await request.app.state.demo.start(body.reason, body.language)
+    except (NotFound, UpstreamUnavailable) as exc:
+        raise HTTPException(502, {"message": "The TMS sandbox is not answering. Try again in a minute."}) from exc
+
+
+@api.post("/demo/chats/{row_id}/silence")
+async def demo_silence(row_id: str, request: Request) -> dict[str, str]:
+    try:
+        return {"result": await request.app.state.demo.skip_wait(row_id)}
+    except NotFound as exc:
+        raise _refusal(exc) from exc
+
+
+@api.post("/demo/simulation")
+async def simulate(body: Simulation, request: Request):
+    demo = request.app.state.demo
+    if not demo.simulate(body.customers):
+        raise HTTPException(409, {"message": "Simulated customers are still running."})
+    return demo.simulation

@@ -22,8 +22,10 @@ from app.db import init_db, make_engine, ping
 from app.safety import configure_logging
 from app.services.console import Console
 from app.services.conversations import Services
+from app.services.demo import Demo
 from app.services.desk import Desk
 from app.services.ingest import Ingestor
+from app.services.metrics import Metrics
 from app.services.scheduler import timers_forever
 from app.settings import get_settings
 from app.tms import RateLimiter
@@ -71,6 +73,8 @@ def _make_lifespan(transport: httpx.AsyncBaseTransport | None, clock):
         if app.state.svc.llm:
             log.info("LLM fallback on: %r", app.state.svc.llm)
         app.state.console = Console(app.state.svc)
+        app.state.metrics = Metrics(app.state.console)
+        app.state.demo = Demo(app.state.svc)
         app.state.desk = Desk(app.state.svc, app.state.console.shipments)
         app.state.login_guard = ops.LoginGuard()
         app.state.chat_guard = chat.ChatGuard()
@@ -91,6 +95,7 @@ def _make_lifespan(transport: httpx.AsyncBaseTransport | None, clock):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await app.state.demo.aclose()
             await app.state.console.shipments.aclose()
             if app.state.svc.llm:
                 await app.state.svc.llm.aclose()
@@ -121,7 +126,8 @@ def _routes(application: FastAPI) -> None:
     async def index() -> str:
         return (
             "<!doctype html><title>Dellivery NDR Rescue</title>"
-            "<h1>Dellivery NDR Rescue</h1><p>Service is running. <a href='/console'>Ops console</a> · "
+            "<h1>Dellivery NDR Rescue</h1><p>Service is running. <a href='/demo'>Demo</a> · "
+            "<a href='/console'>Ops console</a> · <a href='/console/metrics'>Metrics</a> · "
             "<a href='/docs'>API docs</a></p>"
         )
 
@@ -131,6 +137,7 @@ def create_app(*, transport: httpx.AsyncBaseTransport | None = None, clock=None)
     application.include_router(eval_api.router)
     application.include_router(webhooks.router)
     application.include_router(ops.pages)
+    application.include_router(ops.demo_pages)
     application.include_router(ops.api)
     application.include_router(chat.router)
     application.mount("/static", StaticFiles(directory=ops.WEB / "static"), name="static")

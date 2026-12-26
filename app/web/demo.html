@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo · NDR desk</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/console.css">
+<script src="/static/dom.js" defer></script>
+<script src="/static/labels.js" defer></script>
+<script src="/static/demo.js" defer></script>
+</head>
+<body class="desk">
+<header class="top">
+  <h1>NDR desk</h1>
+  <nav class="tabs" aria-label="Pages">
+    <a href="/console">Shipments</a>
+    <a href="/console/metrics">Metrics</a>
+    <a href="/demo" aria-current="page">Demo</a>
+  </nav>
+</header>
+<form id="start" class="period stage-bar">
+  <label>The delivery failed because <select id="reason"></select></label>
+  <label>The customer speaks <select id="language"></select></label>
+  <button type="submit" class="primary">Start a chat</button>
+  <button type="button" id="silence" hidden>Customer stays silent</button>
+  <span class="fill"></span>
+  <button type="button" id="simulate">Simulate 20 customers</button>
+  <p id="say" class="say" role="status"></p>
+</form>
+<main id="stage" class="stage">
+  <div class="empty">
+    <p>Start a chat to create a failed delivery in the TMS sandbox. You play the customer on the left, and the desk sees it on the right.</p>
+  </div>
+</main>
+<noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

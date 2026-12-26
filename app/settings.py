@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     llm_timeout_s: float = Field(default=3.0, alias="LLM_TIMEOUT_S")
     llm_usd_per_m_in: float = Field(default=0.0, alias="LLM_USD_PER_M_IN")  # 0 on a free tier
     llm_usd_per_m_out: float = Field(default=0.0, alias="LLM_USD_PER_M_OUT")
+    # What one WhatsApp message to an Indian number costs, for the cost per rescue. The pilot's web chat costs nothing.
+    whatsapp_inr_per_msg: float = Field(default=0.145, alias="WHATSAPP_INR_PER_MSG")
     inr_per_usd: float = Field(default=85.0, alias="INR_PER_USD")
 
     @property

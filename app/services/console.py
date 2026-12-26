@@ -23,7 +23,8 @@ import sqlalchemy as sa
 from app import db
 from app.agent import engine as eng
 from app.safety import mask_phones
-from app.services.conversations import NotFound, Services
+from app.services.conversations import TEST_CHANNELS, NotFound, Services
+from app.services.demo import DEMO, SIM
 from app.timeutil import as_utc, iso_utc, parse_iso
 from app.tms.client import Priority, TMSClientError, key_fingerprint
 
@@ -34,19 +35,19 @@ CONTACT_STATES = ("new", "backlog", "failed")  # NDRs without a conversation
 STATES = (ATTENTION, eng.AWAIT_INFO, eng.AWAIT_CONFIRM, eng.HANDOFF, eng.HUMAN, eng.RESOLVED, eng.CLOSED,
           eng.OPTED_OUT, eng.SUPPRESSED, *CONTACT_STATES)
 PREVIEW_CHARS = 120
+MARKS = {"eval": "test", "demo": "demo", "sim": "simulated"}
 
 N, C = db.ndrs, db.conversations
 _STATE = sa.case((C.c.id.is_(None), sa.func.coalesce(N.c.contact_state, "backlog")), else_=C.c.state)
-_LANGUAGE = sa.func.coalesce(C.c.language, N.c.preferred_language)
+LANGUAGE = sa.func.coalesce(C.c.language, N.c.preferred_language)
 _ATTENTION = sa.case((sa.or_(C.c.needs_attention, C.c.state.in_((eng.HANDOFF, eng.HUMAN))), 1), else_=0)
 _CHANGED = sa.func.coalesce(C.c.updated_at, N.c.attempted_at, N.c.ingested_at)
 ROWS = N.outerjoin(C, C.c.ndr_row_id == N.c.id)
-# STOP on one shipment silences that phone everywhere, except in eval-hook chats: the sandbox gives every NDR it
-# creates the same number (see ``Services.start_conversation``).
+# STOP on one shipment silences that phone everywhere, except in test chats (see ``TEST_CHANNELS``).
 OPTED_OUT = sa.or_(sa.func.coalesce(C.c.state, "") == eng.OPTED_OUT, sa.and_(
-    sa.func.coalesce(C.c.channel, "chat") != "eval", sa.exists().where(
+    sa.func.coalesce(C.c.channel, "chat").not_in(TEST_CHANNELS), sa.exists().where(
         db.opt_outs.c.tenant_id == N.c.tenant_id, db.opt_outs.c.phone_hash == N.c.phone_hash).correlate(N)))
-FILTERS = {"reason": N.c.reason_code, "brand": N.c.brand, "language": _LANGUAGE, "outcome": C.c.outcome}
+FILTERS = {"reason": N.c.reason_code, "brand": N.c.brand, "language": LANGUAGE, "outcome": C.c.outcome}
 
 
 def row_filter(row_id: str):
@@ -133,24 +134,24 @@ class Console:
     def __init__(self, svc: Services):
         self.svc = svc
         self.shipments = Shipments(svc)
+        key = svc.settings.demo_tms_api_key
+        self.live_id = key_fingerprint(key) if key else None
 
     # ------------------------------------------------------------------ list
 
-    async def _tenant(self, conn, tenant_id: str | None) -> str | None:
+    async def tenant(self, conn, tenant_id: str | None) -> str | None:
         """The tenant asked for, else the live one, else the one seen last."""
         if tenant_id:
             return tenant_id
-        t, key = db.tenants, self.svc.settings.demo_tms_api_key
-        live = key_fingerprint(key) if key else ""
+        t = db.tenants
         return (await conn.execute(sa.select(t.c.id).order_by(
-            sa.case((t.c.id == live, 0), else_=1), t.c.created_at.desc()).limit(1))).scalar()
+            sa.case((t.c.id == (self.live_id or ""), 0), else_=1), t.c.created_at.desc()).limit(1))).scalar()
 
     async def filters(self, tenant_id: str | None = None) -> dict[str, Any]:
         """What the filter boxes offer."""
-        t, key = db.tenants, self.svc.settings.demo_tms_api_key
-        live = key_fingerprint(key) if key else None
+        t = db.tenants
         async with self.svc.engine.connect() as conn:
-            tenant_id = await self._tenant(conn, tenant_id)
+            tenant_id = await self.tenant(conn, tenant_id)
             tenants = (await conn.execute(sa.select(t.c.id, t.c.name).order_by(t.c.created_at))).all()
             options = {}
             for name, column in FILTERS.items():
@@ -158,8 +159,12 @@ class Console:
                     N.c.tenant_id == tenant_id, column.is_not(None)).distinct())
                 options[name] = sorted(rows.scalars())
         return {"tenant": tenant_id, **options, "tenants": [
-            {"id": tid, "label": "Live shipments" if tid == live else f"{(name or 'key').capitalize()} key {tid[:6]}"}
-            for tid, name in tenants]}
+            {"id": tid, "label": self._label(tid, name or "key")} for tid, name in tenants]}
+
+    def _label(self, tenant_id: str, name: str) -> str:
+        if tenant_id == self.live_id:
+            return "Live shipments"
+        return name.capitalize() if name in (DEMO, SIM) else f"{name.capitalize()} key {tenant_id[:6]}"
 
     async def list_rows(self, *, tenant_id: str | None = None, state: str | None = None, q: str | None = None,
                         page: int = 1, per_page: int = 50, **filters: str | None) -> dict[str, Any]:
@@ -168,7 +173,7 @@ class Console:
         last_message = sa.select(m.c.text).where(m.c.conversation_id == C.c.id).order_by(
             m.c.id.desc()).limit(1).scalar_subquery()
         async with self.svc.engine.connect() as conn:
-            where = [N.c.tenant_id == await self._tenant(conn, tenant_id)]
+            where = [N.c.tenant_id == await self.tenant(conn, tenant_id)]
             where += [FILTERS[name] == value for name, value in filters.items() if value]
             if q and q.strip():
                 where.append(N.c.awb.icontains(q.strip(), autoescape=True))
@@ -181,7 +186,7 @@ class Console:
                 where.append(_STATE == state)
             rows = (await conn.execute(sa.select(
                 N.c.id.label("ndr_row_id"), C.c.id.label("conv_id"), N.c.awb, N.c.brand, N.c.reason_code,
-                N.c.customer_name, N.c.city, N.c.attempt_no, _STATE.label("state"), _LANGUAGE.label("language"),
+                N.c.customer_name, N.c.city, N.c.attempt_no, _STATE.label("state"), LANGUAGE.label("language"),
                 C.c.outcome, _ATTENTION.label("attention"), C.c.attention_reason, C.c.channel,
                 _CHANGED.label("changed_at"), last_message.label("last_message"),
             ).select_from(ROWS).where(*where).order_by(
@@ -201,7 +206,7 @@ class Console:
                 "reason": r["reason_code"], "customer": r["customer_name"], "city": r["city"],
                 "attempt_no": r["attempt_no"], "state": r["state"], "language": r["language"], "outcome": r["outcome"],
                 "attention": bool(r["attention"]), "attention_reason": r["attention_reason"],
-                "test": r["channel"] == "eval", "changed_at": _iso(r["changed_at"]),
+                "mark": MARKS.get(r["channel"]), "changed_at": _iso(r["changed_at"]),
                 "last_message": mask_phones(r["last_message"] or "")[:PREVIEW_CHARS],
             } for r in rows],
         }
@@ -217,7 +222,7 @@ class Console:
                 N.c.courier_remark, N.c.attempt_no, N.c.attempted_at, N.c.payment_mode, N.c.cod_amount,
                 N.c.customer_name, N.c.phone_masked, N.c.address, N.c["items"].label("goods"), C.c.id.label("conv_id"),
                 C.c.channel, C.c.outcome, C.c.attention_reason, C.c.first_contact_at, C.c.reminder_sent_at,
-                C.c.handoff_at, C.c.resolved_at, _STATE.label("state"), _LANGUAGE.label("language"),
+                C.c.handoff_at, C.c.resolved_at, _STATE.label("state"), LANGUAGE.label("language"),
                 _ATTENTION.label("attention"), C.c.human_takeover, C.c.chat_token, OPTED_OUT.label("opted_out"),
             ).select_from(ROWS).where(row_filter(row_id)).order_by(C.c.created_at.desc()).limit(1))).mappings().first()
             if r is None:
@@ -231,7 +236,7 @@ class Console:
         body = mask_phones({
             "id": r["conv_id"] or f"ndr-{r['ndr_row_id']}", "contacted": r["conv_id"] is not None,
             "state": r["state"], "language": r["language"], "outcome": r["outcome"],
-            "attention": bool(r["attention"]), "attention_reason": r["attention_reason"], "test": r["channel"] == "eval",
+            "attention": bool(r["attention"]), "attention_reason": r["attention_reason"], "mark": MARKS.get(r["channel"]),
             "human": bool(r["human_takeover"]), "opted_out": bool(r["opted_out"] or ship.get("opted_out")),
             "first_contact_at": _iso(r["first_contact_at"]), "reminder_sent_at": _iso(r["reminder_sent_at"]),
             "handoff_at": _iso(r["handoff_at"]), "resolved_at": _iso(r["resolved_at"]),

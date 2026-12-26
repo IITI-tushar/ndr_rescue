@@ -28,11 +28,6 @@ const STATE_LABEL = {
   RESOLVED: "Resolved", CLOSED: "Closed", OPTED_OUT: "Opted out", SUPPRESSED: "Already settled", new: "Message queued",
   backlog: "Backlog", failed: "Gone from the TMS",
 };
-const REASON = {
-  CUSTOMER_NOT_REACHABLE: "Not reachable", ADDRESS_ISSUE: "Address issue", COD_NOT_READY: "Cash not ready",
-  CUSTOMER_REFUSED: "Refused", FUTURE_DELIVERY_REQUESTED: "Asked for later",
-};
-const LANGUAGE = { en: "English", hi: "Hindi", hinglish: "Hinglish", ta: "Tamil" };
 const OUTCOME = {
   reattempt: "New attempt booked", address: "Address updated", address_update: "Address updated",
   prepaid: "Payment link sent", rto: "Return confirmed", opt_out: "Opted out",
@@ -92,8 +87,6 @@ for (const id of FILTER_IDS) view[id] = params.get(id) || "";
 
 // ---------------------------------------------------------------- helpers
 
-const words = (code) => (code ? String(code).replace(/[_:]+/g, " ").toLowerCase() : "");
-const sentence = (code) => { const w = words(code); return w.charAt(0).toUpperCase() + w.slice(1); };
 const clip = (preview) => (preview && preview.length >= 80 ? `${preview}…` : preview); // stored as 80 characters
 const list = (items) => (items || []).map(words).join(", ");
 const attentionText = (code) => (code ? ATTENTION[code] || sentence(code) : "");
@@ -178,6 +171,7 @@ async function refresh() {
       if (mine !== run) return;
       if (!view.tenant) view.tenant = options.tenant || "";
       drawFilters(options);
+      linkMetrics();
     }
     const { id, ...query } = view;
     const [rows, detail] = await Promise.all([
@@ -210,6 +204,12 @@ function setLive(state) {
 function saveUrl() {
   const query = new URLSearchParams(Object.entries(view).filter(([k, v]) => v && !(k === "page" && v === 1)));
   history.replaceState(null, "", `/console?${query}`);
+  linkMetrics();
+}
+
+/** The metrics open for the account that is on screen. */
+function linkMetrics() {
+  $("to-metrics").href = `/console/metrics?${new URLSearchParams({ tenant: view.tenant })}`;
 }
 
 function go(change) {
@@ -282,7 +282,7 @@ function drawList(data) {
   h("span", { class: "line tags" }, badge(row),
     row.attention_reason && row.attention ? h("span", { class: "why" }, attentionText(row.attention_reason))
       : row.outcome && h("span", { class: "why" }, OUTCOME[row.outcome] || sentence(row.outcome)),
-    row.test && h("span", { class: "badge test" }, "test")))));
+    row.mark && h("span", { class: "badge test" }, row.mark)))));
   if (focused) box.querySelector(`[data-row="${CSS.escape(focused)}"]`)?.focus();
 }
 
@@ -543,4 +543,5 @@ $("logout").addEventListener("click", async () => {
   location.replace("/console/login");
 });
 document.addEventListener("visibilitychange", refresh);
+if (window.top !== window) document.body.classList.add("framed"); // on the demo page
 refresh();

@@ -14,7 +14,7 @@ import sqlalchemy as sa
 
 from app import db
 from app.agent import engine as eng
-from app.services.conversations import Services
+from app.services.conversations import UNTIMED_CHANNELS, Services
 
 log = logging.getLogger("scheduler")
 
@@ -25,7 +25,7 @@ async def run_due_timers(svc: Services) -> datetime | None:
     async with svc.engine.connect() as conn:
         rows = (await conn.execute(sa.select(
             t.c.id, t.c.channel, t.c.human_takeover, t.c.state, t.c.last_bot_at, t.c.last_customer_at, t.c.ctx,
-        ).where(t.c.channel != "eval", t.c.state.in_((eng.AWAIT_INFO, eng.AWAIT_CONFIRM))))).mappings().all()
+        ).where(t.c.channel.not_in(UNTIMED_CHANNELS), t.c.state.in_((eng.AWAIT_INFO, eng.AWAIT_CONFIRM))))).mappings().all()
     now = svc.clock()
     upcoming: list[datetime] = []
     for row in rows:

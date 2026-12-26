@@ -6,7 +6,8 @@ node_modules
 tests
 scripts
 docs
-evals
+evals/*
+!evals/data
 **/__pycache__
 *.db
 .pytest_cache

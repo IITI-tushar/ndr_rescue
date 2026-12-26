@@ -7,11 +7,17 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/static/console.css">
 <script src="/static/dom.js" defer></script>
+<script src="/static/labels.js" defer></script>
 <script src="/static/console.js" defer></script>
 </head>
 <body class="desk">
 <header class="top">
   <h1>NDR desk</h1>
+  <nav class="tabs" aria-label="Pages">
+    <a href="/console" aria-current="page">Shipments</a>
+    <a href="/console/metrics" id="to-metrics">Metrics</a>
+    <a href="/demo">Demo</a>
+  </nav>
   <label class="tenant">Account <select id="tenant"></select></label>
   <span id="live" class="live" role="status">Connecting</span>
   <button id="logout" type="button" class="quiet">Log out</button>
