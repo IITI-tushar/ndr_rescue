@@ -2,7 +2,7 @@
 
 An AI agent that contacts customers on chat in their own language after a failed cash-on-delivery attempt (an NDR). It fixes what can be fixed (a new slot, a corrected address, paying online) and writes the outcome back to Dellivery's TMS. The design rules out double-booking a courier.
 
-> Status: **Day 3 of 5**. The TMS integration, the conversation agent (4 languages), write-back with an outbox, the timeline, safety guards, the eval hooks and the eval harness are done. The ops console, customer chat page and NDR ingest come next.
+> Status: **Day 4 of 5**. The TMS integration, live NDR intake, the conversation agent (4 languages), write-back with an outbox, the timeline, safety guards, the eval harness and the read side of the ops console are done. Human takeover, the customer chat page and metrics come next.
 
 ## Feature status
 | Area | Status |
@@ -11,7 +11,7 @@ An AI agent that contacts customers on chat in their own language after a failed
 | M2 TMS client: rate limit, retries + backoff, pagination, idempotent writes | Done and tested (fake + chaos + live) |
 | M3 Conversation agent: en / Hinglish / Hindi / Tamil, rules NLU + LLM classifier for what the rules miss | Done |
 | M4 Write-back + timeline: outbox before every write, verify on lost response, sweeper | Done |
-| M5 Ops console | Day 4 |
+| M5 Ops console: login, live list, filters, chat + merged timeline | Read side done; takeover, manual actions and metrics next |
 | M6 Safety: PII masking (logs + LLM input), promise guard, STOP/opt-out | Done |
 | G1 Eval harness: 300 samples + 91 edge cases + 24 LLM cases, agent / hooks / live modes | Done |
 | G2 Brand config | Day 5 (engine already supports per-brand allowed actions) |
@@ -62,6 +62,14 @@ Extras that do not change the contract: `GET /api/eval/conversations/<id>` (stat
 - **One reminder** after 15 minutes of silence, then a handoff to the desk 30 minutes later. A reply resets the clock; there is never a second reminder.
 - Only the `TMS_API_KEY` tenant is polled. Eval-hook conversations have no timers, so a slow test is never handed off.
 
+## Ops console ([app/services/console.py](app/services/console.py), [app/api/ops.py](app/api/ops.py), `/console`)
+- **Login:** one shared password (`OPS_PASSWORD`; without it the console is off) and a signed cookie that lasts 12 hours. Changing the password ends every session. Wrong passwords are limited to 5 per address and 30 overall in 5 minutes. The overall limit matters because an address can be faked; when it trips, nobody can log in for a few minutes, but open sessions keep working.
+- **List:** every NDR, with or without a chat. Those that need a person come first, then live chats, then the backlog. Filters: status, reason, brand, language, outcome, and AWB search.
+- **One shipment:** the chat, a shipment card, and our events merged with the TMS's own timeline. The TMS is read in the background at the lowest priority and cached for 60 s, so the page never waits for it and never slows down a customer's chat.
+- **Accounts stay apart:** the list shows one TMS key at a time, so eval-hook chats never mix with live ones.
+- **Privacy:** phone numbers are masked on the server, including ones a customer types into the chat. Customer text is only ever added as text, and a content security policy blocks inline scripts.
+- The page refreshes every 3 s and stops while its tab is hidden, so the database can sleep.
+
 ## How the TMS client stays safe ([app/tms/client.py](app/tms/client.py))
 - **Rate limit:** a sliding window per API key at 28 requests/min, under the TMS limit of 30. Priorities: writes > reads > the background poller, so polling can't starve a live conversation. A 429's `Retry-After` pauses that key.
 - **Retries:** 5xx, 429 and network errors are retried with exponential backoff plus jitter, inside a 25 s deadline. 4xx errors (`BAD_DATE`, `NOT_SERVICEABLE`, ...) are never retried.
@@ -102,14 +110,17 @@ app/agent/llm.py        masked LLM classifier fallback, cache and quota
 app/services/conversations.py  persistence, outbox, timeline, opt-out registry, sweeper
 app/services/ingest.py  live intake: poller, webhook hints, first contact
 app/services/scheduler.py  no-reply timers: one reminder, then handoff
+app/services/console.py  ops console queries, cached TMS shipment reads
 app/api/eval.py         eval hooks
+app/api/ops.py          ops console login, pages and data
 app/api/webhooks.py     TMS webhook receiver
+app/web/                console pages, plain JS and CSS (no build step)
 app/tms/client.py       TMS client (limiter, retry, pagination, idempotent writes, verify)
 app/tms/fake.py         in-memory TMS fake with chaos controls (tests, offline dev)
 app/safety.py           PII masking (logs, LLM input), promise guard
 app/crypto.py           Fernet encryption for stored keys/phones, phone hash
 evals/                  harness, 300 gold samples, 91 edge cases, 24 LLM cases
-tests/                  unit, engine, templates, chaos, hooks end to end, LLM fallback
+tests/                  unit, engine, templates, chaos, hooks end to end, LLM fallback, intake, console
 docs/                   discovery note, eval report
 ```
 

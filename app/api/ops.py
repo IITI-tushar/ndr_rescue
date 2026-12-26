@@ -1,0 +1,161 @@
+"""Ops console: login, the page, and the JSON it polls.
+
+    GET  /console                       the page (redirects to the login page without a session)
+    GET  /console/login, POST the same  {"password"} -> session cookie
+    POST /console/logout
+    GET  /api/ops/filters               what the filter boxes offer
+    GET  /api/ops/conversations         one page of the list
+    GET  /api/ops/conversations/{id}    one shipment: card, messages, merged timeline
+
+One shared password (``OPS_PASSWORD``; the console is off without it) and a signed, expiring cookie. Every
+``/api/ops`` route gets the session check from its router, so a new route cannot forget it.
+"""
+
+from __future__ import annotations
+
+import hmac
+import time
+from collections import deque
+from collections.abc import Callable
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, RedirectResponse
+from pydantic import BaseModel, Field
+
+from app.crypto import session_token, session_valid
+from app.services.console import STATES
+from app.services.conversations import NotFound
+
+WEB = Path(__file__).resolve().parent.parent / "web"
+COOKIE = "ops_session"
+SESSION_S = 12 * 3600
+
+_PAGE_HEADERS = {
+    "Cache-Control": "no-store",
+    # Second line of defence for customer text: no inline script or outside resource can run or load.
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                               "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+class LoginGuard:
+    """Counts wrong passwords, per address and overall.
+
+    The address comes from X-Forwarded-For, which a client can fake, so the overall limit is what stops a
+    guessing script. When it trips nobody can log in for a few minutes; open sessions keep working.
+    """
+
+    def __init__(self, *, per_address: int = 5, overall: int = 30, window_s: float = 300.0,
+                 clock: Callable[[], float] = time.monotonic):
+        self.per_address, self.overall, self.window_s, self.clock = per_address, overall, window_s, clock
+        self._failures: deque[tuple[float, str]] = deque()  # never longer than ``overall``
+
+    def wait_s(self, address: str) -> int:
+        """Seconds until this address may try again. 0: go ahead."""
+        now = self.clock()
+        while self._failures and self._failures[0][0] <= now - self.window_s:
+            self._failures.popleft()
+        mine = [t for t, a in self._failures if a == address]
+        waits = [0.0]
+        if len(mine) >= self.per_address:
+            waits.append(mine[-self.per_address] + self.window_s - now)
+        if len(self._failures) >= self.overall:
+            waits.append(self._failures[0][0] + self.window_s - now)
+        return int(-(-max(waits) // 1))
+
+    def failed(self, address: str) -> None:
+        self._failures.append((self.clock(), address))
+
+
+def _logged_in(request: Request) -> bool:
+    password = request.app.state.settings.ops_password
+    return bool(password) and session_valid(request.cookies.get(COOKIE), password,
+                                            request.app.state.svc.clock().timestamp())
+
+
+def require_session(request: Request, response: Response) -> None:
+    if not _logged_in(request):
+        raise HTTPException(401, "log in first", headers={"Cache-Control": "no-store"})
+    response.headers["Cache-Control"] = "no-store"
+
+
+# --------------------------------------------------------------------------- pages and login
+
+pages = APIRouter(prefix="/console", include_in_schema=False)
+
+
+class LoginBody(BaseModel):
+    password: str = Field(max_length=256, repr=False)
+
+
+@pages.get("")
+async def console_page(request: Request):
+    if not _logged_in(request):
+        return RedirectResponse("/console/login", 303, headers={"Cache-Control": "no-store"})
+    return FileResponse(WEB / "console.html", headers=_PAGE_HEADERS)
+
+
+@pages.get("/login")
+async def login_page(request: Request):
+    if _logged_in(request):
+        return RedirectResponse("/console", 303, headers={"Cache-Control": "no-store"})
+    return FileResponse(WEB / "login.html", headers=_PAGE_HEADERS)
+
+
+@pages.post("/login")
+async def login(body: LoginBody, request: Request, response: Response) -> dict[str, bool]:
+    settings, guard = request.app.state.settings, request.app.state.login_guard
+    if not settings.ops_password:
+        raise HTTPException(503, "The console is off: OPS_PASSWORD is not set on the server.")
+    address = request.client.host if request.client else "?"
+    if wait := guard.wait_s(address):
+        raise HTTPException(429, f"Too many wrong passwords. Try again in {-(-wait // 60)} min.",
+                            headers={"Retry-After": str(wait)})
+    if not hmac.compare_digest(body.password.encode(), settings.ops_password.encode()):
+        guard.failed(address)
+        raise HTTPException(401, "Wrong password.")
+    expires = int(request.app.state.svc.clock().timestamp()) + SESSION_S
+    response.set_cookie(COOKIE, session_token(expires, settings.ops_password), max_age=SESSION_S, path="/",
+                        httponly=True, samesite="lax", secure=request.url.scheme == "https")
+    return {"ok": True}
+
+
+@pages.post("/logout")
+async def logout(response: Response) -> dict[str, bool]:
+    response.delete_cookie(COOKIE, path="/")
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- data
+
+api = APIRouter(prefix="/api/ops", dependencies=[Depends(require_session)], tags=["ops console"])
+Text = Annotated[str | None, Query(max_length=64)]
+
+
+@api.get("/filters")
+async def filters(request: Request, tenant: Text = None):
+    return await request.app.state.console.filters(tenant)
+
+
+@api.get("/conversations")
+async def conversations(
+    request: Request, tenant: Text = None, state: Literal[STATES] | None = None, reason: Text = None,
+    brand: Annotated[str | None, Query(max_length=100)] = None, language: Text = None, outcome: Text = None,
+    q: Text = None, page: Annotated[int, Query(ge=1, le=10_000)] = 1,
+    per_page: Annotated[int, Query(ge=1, le=100)] = 50,
+):
+    return await request.app.state.console.list_rows(
+        tenant_id=tenant, state=state, reason=reason, brand=brand, language=language, outcome=outcome, q=q,
+        page=page, per_page=per_page)
+
+
+@api.get("/conversations/{row_id}")
+async def conversation(row_id: str, request: Request):
+    try:
+        return await request.app.state.console.detail(row_id)
+    except NotFound as exc:
+        raise HTTPException(404, str(exc)) from exc

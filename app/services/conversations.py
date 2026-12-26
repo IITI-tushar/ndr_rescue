@@ -33,7 +33,7 @@ from app.agent.templates import render
 from app.crypto import decrypt, encrypt, phone_hash
 from app.safety import mask_phone, mask_text, promise_violations
 from app.settings import Settings
-from app.timeutil import IST, as_utc, parse_iso, utcnow
+from app.timeutil import IST, as_utc, iso_utc, parse_iso, utcnow
 from app.tms import RateLimiter, TMSClient, TMSError, WriteEvent
 from app.tms.client import AttemptInfo, Priority, key_fingerprint
 
@@ -507,7 +507,7 @@ class Services:
         async with self.engine.connect() as conn:
             rows = (await conn.execute(sa.select(db.events).where(
                 db.events.c.tenant_id == tenant_id, db.events.c.awb == awb).order_by(db.events.c.id))).mappings().all()
-        return [{"at": r["created_at"].isoformat() if r["created_at"] else None, "type": r["type"],
+        return [{"at": iso_utc(as_utc(r["created_at"])), "type": r["type"],
                  "detail": r["detail"], "conversation_id": r["conversation_id"]} for r in rows]
 
 

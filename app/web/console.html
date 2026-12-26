@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NDR desk · Dellivery</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/console.css">
+<script src="/static/console.js" defer></script>
+</head>
+<body class="desk">
+<header class="top">
+  <h1>NDR desk</h1>
+  <label class="tenant">Account <select id="tenant"></select></label>
+  <span id="live" class="live" role="status">Connecting</span>
+  <button id="logout" type="button" class="quiet">Log out</button>
+</header>
+<main id="panes" class="panes">
+  <nav class="rail" aria-label="Status">
+    <ul id="states"></ul>
+  </nav>
+  <section class="inbox" aria-label="Shipments">
+    <form id="filters" class="filters" role="search">
+      <input id="q" type="search" placeholder="Search AWB" aria-label="Search AWB" autocomplete="off" maxlength="64">
+      <select id="reason" aria-label="Reason"></select>
+      <select id="brand" aria-label="Brand"></select>
+      <select id="language" aria-label="Language"></select>
+      <select id="outcome" aria-label="Outcome"></select>
+    </form>
+    <div id="list" class="list"></div>
+    <footer class="pager">
+      <button id="prev" type="button">Newer</button>
+      <span id="range"></span>
+      <button id="next" type="button">Older</button>
+    </footer>
+  </section>
+  <section id="detail" class="detail" aria-label="Shipment"></section>
+</main>
+<noscript>The console needs JavaScript.</noscript>
+</body>
+</html>

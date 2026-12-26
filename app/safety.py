@@ -9,8 +9,8 @@ import logging
 import re
 
 # Indian mobiles with optional +91/91/0 prefix and any single space/hyphen between digits,
-# e.g. +91 98765 43210, 98-7654-3210, 9876543210.
-_PHONE = re.compile(r"(?<!\w)(?:\+?91[\s-]?|0)?[6-9](?:[\s-]?\d){9}(?!\w)")
+# e.g. +91 98765 43210, 98-7654-3210, 9876543210. Devanagari and Tamil digits count too (९८७६५४३२१०).
+_PHONE = re.compile(r"(?<!\w)(?:\+?91[\s-]?|0)?[6-9६-९௬-௯](?:[\s-]?\d){9}(?!\w)")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _PINCODE = re.compile(r"(?<!\w)\d{6}(?!\w)")  # not inside AWBs like DLVX100000
 # Bearer tokens / API keys that might end up in an exception message.
@@ -25,6 +25,18 @@ def mask_phone(phone: str | None) -> str:
     if len(digits) < 4:
         return "•" * len(digits)
     return f"{digits[:2]}{'•' * (len(digits) - 4)}{digits[-2:]}"
+
+
+def mask_phones(value):
+    """Mask only phone numbers, in a string or anywhere inside JSON-like data. For the console: the desk
+    needs addresses and pincodes, but never a customer's number (customers type it into the chat)."""
+    if isinstance(value, str):
+        return _PHONE.sub(lambda m: mask_phone(m.group()), value)
+    if isinstance(value, dict):
+        return {k: mask_phones(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [mask_phones(v) for v in value]
+    return value
 
 
 def mask_text(text: str) -> str:

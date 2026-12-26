@@ -52,6 +52,21 @@ def webhook_token(tenant_id: str) -> str:
     return hmac.new(_secret().encode(), f"webhook:{tenant_id}".encode(), hashlib.sha256).hexdigest()[:32]
 
 
+def session_token(expires_at: int, password: str) -> str:
+    """Signed console session: ``<expiry>.<signature>``. The password is part of the signing key, so changing
+    it ends every session, and a missing APP_SECRET alone does not let anyone forge one."""
+    key = f"{_secret()}|{password}".encode()
+    return f"{expires_at}.{hmac.new(key, f'ops-session:{expires_at}'.encode(), hashlib.sha256).hexdigest()}"
+
+
+def session_valid(token: str | None, password: str, now: float) -> bool:
+    try:
+        expires_at = int((token or "").partition(".")[0])
+    except ValueError:
+        return False
+    return expires_at > now and hmac.compare_digest((token or "").encode(), session_token(expires_at, password).encode())
+
+
 def phone_hash(phone: str) -> str:
     """Stable hash for opt-out lookups; last 10 digits so +91 / 0 prefixes do not matter."""
     digits = "".join(ch for ch in phone if ch.isdigit())[-10:]
