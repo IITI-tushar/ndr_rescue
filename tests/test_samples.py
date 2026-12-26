@@ -8,10 +8,11 @@ import pytest
 from evals.run import days_for, load_cases, run_all, run_case, summarize
 
 
-def test_all_samples_pass_on_every_weekday():
+@pytest.mark.parametrize("day", days_for("all"), ids=lambda d: f"{d:%a}")
+def test_all_samples_pass_on_every_weekday(day):
     cases = load_cases("samples")
     assert len(cases) == 300
-    results = asyncio.run(run_all(cases, days_for("all")))
+    results = asyncio.run(run_all(cases, [day]))
     summary = summarize(results)
     failures = [f"{r.case_id} {r.today:%a}: {r.failures}" for r in results if not r.ok]
     assert summary["accuracy"] >= 0.98, "\n".join(failures[:20])

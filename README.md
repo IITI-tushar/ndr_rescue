@@ -9,11 +9,11 @@ An AI agent that contacts customers on chat in their own language after a failed
 |---|---|
 | M1 Discovery note ([docs/discovery.md](docs/discovery.md)) | Draft done |
 | M2 TMS client: rate limit, retries + backoff, pagination, idempotent writes | Done and tested (fake + chaos + live) |
-| M3 Conversation agent: en / Hinglish / Hindi / Tamil, rules NLU + optional LLM classifier | Done |
+| M3 Conversation agent: en / Hinglish / Hindi / Tamil, rules NLU + LLM classifier for what the rules miss | Done |
 | M4 Write-back + timeline: outbox before every write, verify on lost response, sweeper | Done |
 | M5 Ops console | Day 4 |
 | M6 Safety: PII masking (logs + LLM input), promise guard, STOP/opt-out | Done |
-| G1 Eval harness: 300 samples + 88 edge cases, agent / hooks / live modes | Done |
+| G1 Eval harness: 300 samples + 91 edge cases + 24 LLM cases, agent / hooks / live modes | Done |
 | G2 Brand config | Day 5 (engine already supports per-brand allowed actions) |
 
 ## Eval results ([docs/eval_report.md](docs/eval_report.md))
@@ -21,8 +21,10 @@ Grading reads the **TMS state** a conversation leaves behind, not our database.
 | Run | Result |
 |---|---|
 | 300 samples × 7 weekdays, in-process (`--mode agent`) | 2100/2100 |
-| 88 edge cases × 7 weekdays (`--mode agent`) | 616/616 |
-| samples + edge through the HTTP eval hooks on SQLite (`--mode hooks`) | 2632/2632 |
+| 91 edge cases × 7 weekdays (`--mode agent`) | 637/637 |
+| samples + edge through the HTTP eval hooks on SQLite (`--mode hooks`) | 2653/2653 |
+| 24 phrasings the rules miss (`--set llm`), rules alone | 0/24 |
+| the same 24 with the real Groq models (prompt tuned on this set; about 9 in 10 on unseen messages for the first model) | 24/24 |
 | first 14 samples, local app against the real sandbox (`--mode live`) | 14/14 |
 
 ## Eval hooks
@@ -42,7 +44,11 @@ Extras that do not change the contract: `GET /api/eval/conversations/<id>` (stat
 - **Addresses.** 5-digit pincodes are rejected locally and never written; 6-digit ones are checked with the TMS; a city/pincode mismatch adds a warning line.
 - **STOP** calls the TMS opt-out, confirms once, then the bot is silent. "stop wasting my time" is abuse (polite close, no write), not an opt-out.
 - **No promises.** Discount/refund/free asks get a fixed reply offering a reattempt or a return. A guard blocks any outbound sentence that offers money off.
-- **LLM fallback (optional, off by default).** Only for messages the rules could not place. Masked input, strict JSON label, the engine still chooses the template and still asks for confirmation. Every call is logged with tokens and ₹ cost.
+- **LLM fallback (on when `GROQ_API_KEY` is set).** Only for messages the rules could not place: new phrasings, and languages such as Telugu, Kannada, Bengali or Marathi (understood, but answered in the conversation's current language, since replies are templates). It returns a strict JSON label; the engine still picks the template.
+  - **Privacy:** names and contact details are masked. Text that looks like an address or carries a long number is not sent at all.
+  - **Safety:** a label alone never writes to the TMS. Bookings and returns still need the customer's own "yes", and "abuse" or "opt-out" labels go to a person. A typed STOP is handled by the rules, at once.
+  - **Free-tier limits** (Groq: 10 requests/min and 100/day per model): three models are tried in order, about 300 calls a day. Repeated phrases come from an in-memory cache, one conversation gets at most 5 calls, and when quota runs out the customer gets the clarifying question.
+  - Every call is logged with tokens and ₹ cost.
 
 ## Write-back safety ([app/services/conversations.py](app/services/conversations.py))
 - The outbox row (`tms_writes`, unique per idempotency key) is inserted **before** the first POST and marked `succeeded`, `verified`, `unknown` or `rejected`.
@@ -85,14 +91,14 @@ app/agent/nlu.py        intents, day/slot, address parsing (en / hinglish / hi /
 app/agent/templates.py  every customer-facing sentence, 4 languages
 app/agent/engine.py     pure state machine: decide(ctx, nlu) -> replies + actions
 app/agent/runner.py     runs the engine against the TMS (pincode checks, writes, failures)
-app/agent/llm.py        optional masked LLM classifier fallback
+app/agent/llm.py        masked LLM classifier fallback, cache and quota
 app/services/conversations.py  persistence, outbox, timeline, opt-out registry, sweeper
 app/api/eval.py         eval hooks
 app/tms/client.py       TMS client (limiter, retry, pagination, idempotent writes, verify)
 app/tms/fake.py         in-memory TMS fake with chaos controls (tests, offline dev)
 app/safety.py           PII masking (logs, LLM input), promise guard
 app/crypto.py           Fernet encryption for stored keys/phones, phone hash
-evals/                  harness, 300 gold samples, 88 edge cases
+evals/                  harness, 300 gold samples, 91 edge cases, 24 LLM cases
 tests/                  unit, engine, templates, chaos, hooks end to end, LLM fallback
 docs/                   discovery note, eval report
 ```

@@ -107,7 +107,8 @@ async def _run(ctx: Ctx, tms: TMSClient, awb: str, ndr_id: str, n, *, text: str 
     # Rules found nothing: ask the (optional) classifier, then let the engine decide with its label.
     if d.unknown and classifier is not None:
         label = await classifier(text, ctx)
-        n2 = apply_label(copy.deepcopy(n), label, ctx.today) if label else None
+        confirming = ctx.state == engine.AWAIT_CONFIRM
+        n2 = apply_label(copy.deepcopy(n), label, ctx.today, confirming=confirming) if label else None
         if n2 is not None:
             d2 = engine.decide(ctx, n2)
             if not d2.unknown:

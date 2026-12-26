@@ -188,3 +188,18 @@ def test_yes_no(text, yes, no):
 def test_strong_confirm_needs_an_explicit_word():
     assert parse("tomorrow evening, yes confirm", WED).strong_confirm
     assert not parse("Haan chahiye. kal shaam mein aa jao bhaiya", WED).strong_confirm
+
+
+@pytest.mark.parametrize("text,money", [
+    ("I am free tomorrow evening", False), ("kal shaam ko free hu", False),
+    ("give me something free", True), ("20% off and I take it tomorrow", True),
+])
+def test_free_as_in_available_is_not_a_money_request(text, money):
+    assert parse(text, date(2026, 12, 23)).money == money
+
+
+def test_tamil_in_latin_letters():
+    n = parse("naalaikku saayangaalam kondu vaanga", date(2026, 12, 23))
+    assert (n.day.how, n.slot) == ("tomorrow", "evening")
+    assert parse("naalaikku kaalaila anuppunga", date(2026, 12, 23)).slot == "morning"
+    assert parse("enakku vendam", date(2026, 12, 23)).rto

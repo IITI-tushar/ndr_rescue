@@ -86,3 +86,6 @@
 {"conversation_id": "EDGE086", "reason_code": "CUSTOMER_NOT_REACHABLE", "language": "en", "city": "Pune", "customer_turns": ["tomorrow"], "gold": {"action": "ask", "expect_keys": ["ask_slot"]}}
 {"conversation_id": "EDGE087", "reason_code": "CUSTOMER_NOT_REACHABLE", "language": "en", "city": "Pune", "customer_turns": ["morning"], "gold": {"action": "ask", "expect_keys": ["ask_day"]}}
 {"conversation_id": "EDGE088", "reason_code": "ADDRESS_ISSUE", "language": "en", "city": "Pune", "customer_turns": ["my address is wrong"], "gold": {"action": "ask", "expect_keys": ["ask_address_missing", "clarify"]}}
+{"conversation_id": "EDGE089", "reason_code": "CUSTOMER_NOT_REACHABLE", "language": "en", "city": "Pune", "customer_turns": ["naalaikku saayangaalam kondu vaanga", "aama"], "gold": {"action": "reattempt", "day_offset": 1, "slot": "evening"}}
+{"conversation_id": "EDGE090", "reason_code": "CUSTOMER_NOT_REACHABLE", "language": "en", "city": "Pune", "customer_turns": ["enakku vendam", "aama"], "gold": {"action": "rto"}}
+{"conversation_id": "EDGE091", "reason_code": "CUSTOMER_NOT_REACHABLE", "language": "en", "city": "Pune", "customer_turns": ["I am free tomorrow evening", "yes"], "gold": {"action": "reattempt", "day_offset": 1, "slot": "evening"}}

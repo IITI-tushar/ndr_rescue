@@ -1,0 +1,146 @@
+{
+ "not interested anymore": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.95
+ },
+ "got the same thing from a local shop already": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.95
+ },
+ "I have moved on, please take it back": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.95
+ },
+ "what is the capital of France": {
+  "intent": "off_topic",
+  "day": null,
+  "slot": null,
+  "confidence": 1.0
+ },
+ "I'd rather settle it digitally": {
+  "intent": "prepaid",
+  "day": null,
+  "slot": null,
+  "confidence": 0.97
+ },
+ "bhaiya ab zarurat nahi hai": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.99
+ },
+ "maine dukaan se le liya": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.97
+ },
+ "mann badal gaya hai mera": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.97
+ },
+ "kisi bande se connect kara do": {
+  "intent": "human",
+  "day": null,
+  "slot": null,
+  "confidence": 0.95
+ },
+ "अब इसकी ज़रूरत नहीं है": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.97
+ },
+ "मैंने दुकान से ले लिया": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.95
+ },
+ "किसी इंसान से जोड़ दीजिए": {
+  "intent": "human",
+  "day": null,
+  "slot": null,
+  "confidence": 1.0
+ },
+ "எனக்கு இது தேவையில்லை": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.95
+ },
+ "கடையில் வாங்கிவிட்டேன்": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.95
+ },
+ "రేపు సాయంత్రం పంపండి": {
+  "intent": "reattempt",
+  "day": "tomorrow",
+  "slot": "evening",
+  "confidence": 0.95
+ },
+ "నాకు వద్దు": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.95
+ },
+ "ನಾಳೆ ಬೆಳಿಗ್ಗೆ ಕಳುಹಿಸಿ": {
+  "intent": "reattempt",
+  "day": "tomorrow",
+  "slot": "morning",
+  "confidence": 0.99
+ },
+ "আমার আর লাগবে না": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.95
+ },
+ "उद्या संध्याकाळी पाठवा": {
+  "intent": "reattempt",
+  "day": "tomorrow",
+  "slot": "evening",
+  "confidence": 0.95
+ },
+ "നാളെ രാവിലെ കൊണ്ടുവരൂ": {
+  "intent": "reattempt",
+  "day": "tomorrow",
+  "slot": "morning",
+  "confidence": 0.99
+ },
+ "મારે હવે નથી જોઈતું": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.95
+ },
+ "ਕੱਲ੍ਹ ਸ਼ਾਮ ਨੂੰ ਭੇਜ ਦਿਓ": {
+  "intent": "reattempt",
+  "day": "tomorrow",
+  "slot": "evening",
+  "confidence": 0.95
+ },
+ "kadaila vaangitten": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.95
+ },
+ "nanage beda": {
+  "intent": "rto",
+  "day": null,
+  "slot": null,
+  "confidence": 0.95
+ }
+}

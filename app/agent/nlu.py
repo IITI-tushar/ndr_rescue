@@ -88,13 +88,14 @@ _HUMAN = _alt([
 ])
 
 _MONEY = _alt([
-    "discount", "discounts", "refund", "refunds", "cashback", "cash back", "coupon", "free", "freebie",
+    "discount", "discounts", "refund", "refunds", "cashback", "cash back", "coupon", "freebie",
     "% off", "percent off", "off on", "compensation", "money back", "paise wapas", "paisa wapas",
     "price kam", "sasta", "chhoot", "chhut", "choot", "rebate", "waive", "waiver",
     "छूट", "रिफंड", "कैशबैक", "पैसे वापस", "पैसा वापस", "मुफ्त", "मुफ़्त", "सस्ता", "कीमत कम",
     "தள்ளுபடி", "ரீஃபண்ட்", "பணம் திரும்ப", "இலவசம்", "கேஷ்பேக்",
 ])
 _PERCENT_OFF = re.compile(r"\d+\s*%")
+_FREE = _alt(["free"])
 
 _OFFTOPIC = re.compile(
     rf"{_L}(?:cricket|score|ipl|weather|mausam|movie|film|song|gaana|joke|news|politics|election|stock|"
@@ -122,6 +123,7 @@ _RTO = _alt([
     "नहीं चाहिए", "नही चाहिए", "वापस ले जा", "वापस भेज", "वापस कर", "रद्द", "कैंसल", "ऑर्डर नहीं", "ऑर्डर नही",
     "आर्डर नहीं", "ऑर्डर ही नहीं",
     "ஆர்டர் செய்யவில்லை", "ஆர்டர் பண்ணவில்லை", "திருப்பி", "ரத்து", "இனி வேண்டாம்", "இது வேண்டாம்", "கேன்சல்",
+    "enakku vendam", "enakku venam", "enaku vendam", "enaku venam", "idhu vendam", "ini vendam", "order vendam",
 ])
 
 _THANKS = _alt(["thanks", "thank you", "thx", "shukriya", "dhanyavad", "धन्यवाद", "शुक्रिया", "நன்றி"])
@@ -132,6 +134,12 @@ _YES = _alt([
     "हाँ", "हां", "हा", "जी", "सही", "ठीक", "बिल्कुल", "पक्का",
     "ஆம்", "சரி", "ஆமாம்", "உறுதி", "ஓகே", "👍", "✅",
 ])
+# A bare "yes" in languages we understand only through the LLM. The LLM may not confirm a booking, so these
+# are matched here, and only as the whole message.
+_YES_WHOLE = re.compile(
+    r"^\W*(?:aama|aamaa|aamam|seri|sari|avunu|sare|houdu|hyan|ho|hoy|"
+    r"అవును|సరే|ಹೌದು|ಸರಿ|হ্যাঁ|ঠিক\s*আছে|हो|होय|അതെ|ശരി|હા|ਹਾਂ)\W*$"
+)
 _NO = _alt([
     "no", "nope", "nah", "nahi", "nahin", "nhi", "na", "galat", "wrong", "incorrect", "not correct",
     "not right", "change",
@@ -149,7 +157,8 @@ _DAY_AFTER = _alt([
     "day after tomorrow", "day after tmrw", "day after tmr", "day after", "overmorrow", "parso", "parson",
     "parsoon", "परसों", "परसो", "நாளை மறுநாள்", "நாளைமறுநாள்", "நாளை மறு",
 ])
-_TOMORROW = _alt(["tomorrow", "tmrw", "tmr", "tomorow", "tommorow", "kal", "कल", "நாளை", "நாளைக்கு"])
+_TOMORROW = _alt(["tomorrow", "tmrw", "tmr", "tomorow", "tommorow", "kal", "कल", "நாளை", "நாளைக்கு",
+                  "naalaikku", "naalaiku", "nalaikku", "nalaiku", "naalai", "nalaikki"])
 _TODAY = _alt(["today", "aaj", "tonight", "आज", "இன்று", "இன்னைக்கு"])
 _IN_N_DAYS = re.compile(r"(?:in\s+(\d)\s+days?|(\d)\s+din\s+(?:baad|mein)|(\d)\s+நாட்களில்|(\d)\s+दिन\s+(?:बाद|में))")
 
@@ -170,9 +179,9 @@ _DATE_MD = re.compile(rf"{_L}({'|'.join(_MONTHS)})[a-z]*\.?\s*(\d{{1,2}})(?:st|n
 _DATE_SLASH = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])")
 
 _SLOT_WORDS = {
-    "morning": _alt(["morning", "subah", "subha", "savere", "sabah", "सुबह", "सवेरे", "காலை"]),
+    "morning": _alt(["morning", "subah", "subha", "savere", "sabah", "kaalai", "kaalaila", "kaalaiyil", "सुबह", "सवेरे", "காலை"]),
     "afternoon": _alt(["afternoon", "dopahar", "dupahar", "dophar", "noon", "दोपहर", "மதியம்", "மத்தியானம்"]),
-    "evening": _alt(["evening", "shaam", "sham", "saam", "sandhya", "शाम", "மாலை", "சாயங்காலம்"]),
+    "evening": _alt(["evening", "shaam", "sham", "saam", "sandhya", "saayangaalam", "sayangalam", "saayangalam", "maalai", "शाम", "மாலை", "சாயங்காலம்"]),
 }
 _CLOCK = re.compile(r"(?:after|at|around|by|before|से\s*पहले|बजे)?\s*\b(\d{1,2})(?::\d\d)?\s*(am|pm)\b", re.I)
 
@@ -417,13 +426,15 @@ def parse(text: str, today: date, current_lang: str = "en") -> NLU:
     if n.address.line1 and n.day and n.day.how == "explicit" and pin_in_text:
         n.day = None  # "Sector 21/12" style false positives inside an address
 
+    # "I am free tomorrow evening" is about time, not money. No reply promises anything free either way.
+    n.money = n.money or (bool(_FREE.search(norm)) and not n.has_reattempt)
     cod_phrase = bool(_COD_PHRASE.search(norm))
     n.prepaid = bool(_PREPAID.search(norm)) and not cod_phrase
     n.rto = bool(_RTO.search(norm))
     n.offtopic = bool(_OFFTOPIC.search(norm)) and n.slot is None
     n.strong_confirm = bool(_STRONG_CONFIRM.search(norm))
     n.no = bool(_NO.search(norm))
-    n.yes = bool(_YES.search(norm))
+    n.yes = bool(_YES.search(norm) or _YES_WHOLE.match(norm))
     # An address message ("pata galat hai") is a statement about the address, not a "no" answer.
     if n.has_address and n.no and not _short_reply(norm):
         n.no = False

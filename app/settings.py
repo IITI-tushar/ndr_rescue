@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,11 +33,14 @@ class Settings(BaseSettings):
     # Retry writes whose response was lost (same idempotency key). 0 disables the background loop.
     outbox_sweep_s: float = Field(default=30.0, alias="OUTBOX_SWEEP_S")
 
-    # LLM fallback (optional, classification only, masked input). Off unless explicitly enabled.
-    llm_fallback_enabled: bool = Field(default=False, alias="LLM_FALLBACK_ENABLED")
-    llm_provider: str = Field(default="none", alias="LLM_PROVIDER")  # none | openai (Groq etc.) | anthropic
-    llm_api_key: str | None = Field(default=None, alias="LLM_API_KEY")
-    llm_model: str | None = Field(default=None, alias="LLM_MODEL")
+    # LLM fallback (classification only, masked input). On when a key is set.
+    llm_fallback_enabled: bool = Field(default=True, alias="LLM_FALLBACK_ENABLED")
+    llm_provider: str = Field(default="groq", alias="LLM_PROVIDER")  # groq | openai (compatible) | anthropic | none
+    llm_api_key: str | None = Field(default=None, validation_alias=AliasChoices("LLM_API_KEY", "GROQ_API_KEY"))
+    llm_model: str | None = Field(default=None, alias="LLM_MODEL")  # comma-separated: tried in order
+    llm_rpm: int = Field(default=10, alias="LLM_RPM")  # Groq free tier, per model
+    llm_rpd: int = Field(default=100, alias="LLM_RPD")
+    llm_max_calls_per_conversation: int = Field(default=5, alias="LLM_MAX_CALLS_PER_CONVERSATION")
     llm_base_url: str | None = Field(default=None, alias="LLM_BASE_URL")
     llm_timeout_s: float = Field(default=3.0, alias="LLM_TIMEOUT_S")
     llm_usd_per_m_in: float = Field(default=0.0, alias="LLM_USD_PER_M_IN")  # 0 on a free tier

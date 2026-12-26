@@ -3,6 +3,8 @@
     python -m evals.run --set samples                       # 300 gold conversations x every weekday, in-process
     python -m evals.run --set edge --mode hooks              # 88 hand-written edge cases through the HTTP eval hooks
     python -m evals.run --set samples --mode live --limit 20 # a deployed service against the real TMS sandbox
+    python -m evals.run --set llm                            # phrasings only the LLM understands, recorded labels
+    python -m evals.run --set llm --llm off|live             # rules alone | call the real model and re-record (free-tier quota)
 
 Modes
   agent  engine + runner against FakeTMS, no DB, no HTTP (fast; used in unit tests)
@@ -34,13 +36,16 @@ import httpx
 
 from app.agent import engine
 from app.agent.lang import detect_language
+from app.agent.llm import LLMClassifier, from_settings, worth_asking
 from app.agent.runner import make_ctx, run_turn, start_turn, timer_turn
 from app.timeutil import IST
 from app.tms import RateLimiter, TMSClient
 from app.tms.fake import FakeTMSState, create_fake_tms
 
 HERE = Path(__file__).parent
-SETS = {"samples": HERE / "data" / "sample_conversations.jsonl", "edge": HERE / "edge_cases.jsonl"}
+SETS = {"samples": HERE / "data" / "sample_conversations.jsonl", "edge": HERE / "edge_cases.jsonl",
+        "llm": HERE / "llm_cases.jsonl"}
+LLM_LABELS = HERE / "llm_labels.json"
 LANG_TO_PREF = {"en": "en", "hi": "hi", "ta": "ta", "hinglish": None}
 DEFAULT_HOUR = 11.5
 
@@ -101,8 +106,32 @@ class Conv:
         pass
 
 
+def recorded_classifier():
+    """Replays the labels saved by ``--llm live``, so CI needs no key and spends no quota."""
+    labels = json.loads(LLM_LABELS.read_text(encoding="utf-8")) if LLM_LABELS.exists() else {}
+
+    async def classify(text: str, ctx) -> dict[str, Any] | None:
+        return labels.get(text) if worth_asking(text) else None
+
+    return classify
+
+
+def live_classifier(llm: LLMClassifier, labels: dict[str, Any], usage: list):
+    async def classify(text: str, ctx) -> dict[str, Any] | None:
+        if not worth_asking(text):
+            return None
+        res = await llm.classify(text, confirming=ctx.state == engine.AWAIT_CONFIRM, names=(ctx.name,))
+        usage.append(res)
+        if res.label:
+            labels[text] = res.label
+        return res.label
+
+    return classify
+
+
 class AgentConv(Conv):
-    def __init__(self, case: dict, today: date, now_hour: float):
+    def __init__(self, case: dict, today: date, now_hour: float, classifier=None):
+        self.classifier = classifier
         self.today, self.now_hour = today, now_hour
         now = datetime.combine(today, datetime.min.time(), tzinfo=IST) + timedelta(hours=now_hour)
         self.fake = FakeTMSState(seed_events=0, now=lambda: now.astimezone(UTC), seed=abs(hash(case["conversation_id"])) % 9999,
@@ -126,7 +155,7 @@ class AgentConv(Conv):
         self.opener = start_turn(self.ctx).texts
 
     async def say(self, text):
-        out = await run_turn(self.ctx, self.tms, self.awb, self.event["ndr_id"], text)
+        out = await run_turn(self.ctx, self.tms, self.awb, self.event["ndr_id"], text, classifier=self.classifier)
         self._attention = out.attention or self._attention
         return out.texts, out.keys
 
@@ -260,7 +289,8 @@ class HooksBackend:
 # --------------------------------------------------------------------------- running one case
 
 
-async def run_case(case: dict[str, Any], today: date, *, hooks: HooksBackend | None = None) -> CaseResult:
+async def run_case(case: dict[str, Any], today: date, *, hooks: HooksBackend | None = None,
+                   classifier=None) -> CaseResult:
     gold = case["gold"]
     today = date.fromisoformat(case["today"]) if case.get("today") else today
     now_hour = case.get("now_hour", DEFAULT_HOUR)
@@ -272,7 +302,7 @@ async def run_case(case: dict[str, Any], today: date, *, hooks: HooksBackend | N
             return res
         conv: Conv = await hooks.open(case)
     else:
-        conv = AgentConv(case, today, now_hour)
+        conv = AgentConv(case, today, now_hour, classifier)
     try:
         await _converse(case, conv, res)
         await _grade(case, res, conv, today)
@@ -409,15 +439,36 @@ def days_for(arg: str) -> list[date]:
     return [date.fromisoformat(arg)]
 
 
-async def run_all(cases: list[dict], days: list[date], workers: int = 16) -> list[CaseResult]:
+async def run_all(cases: list[dict], days: list[date], workers: int = 16, classifier=None) -> list[CaseResult]:
     """Agent mode (no HTTP, no DB)."""
     sem = asyncio.Semaphore(workers)
 
     async def one(c: dict, d: date) -> CaseResult:
         async with sem:
-            return await run_case(c, d)
+            return await run_case(c, d, classifier=classifier)
 
     return list(await asyncio.gather(*(one(c, d) for d in days for c in cases)))
+
+
+async def run_live_llm(cases: list[dict], days: list[date]) -> list[CaseResult]:
+    """Agent mode with the real model. One case at a time, and the labels are saved for replay."""
+    from app.settings import get_settings
+
+    llm = from_settings(get_settings())
+    if llm is None:
+        raise SystemExit("--llm live needs GROQ_API_KEY (or LLM_API_KEY)")
+    labels: dict[str, Any] = {}
+    usage: list = []
+    try:
+        results = await run_all(cases, days, workers=1, classifier=live_classifier(llm, labels, usage))
+    finally:
+        await llm.aclose()
+    LLM_LABELS.write_text(json.dumps(labels, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    called = [u for u in usage if u.called]
+    print(f"llm: {len(called)} calls, {len(usage) - len(called)} without a call, "
+          f"{sum(u.input_tokens + u.output_tokens for u in called)} tokens, "
+          f"models {dict(collections.Counter(u.model for u in called))}")
+    return results
 
 
 async def run_hooks(cases: list[dict], days: list[date], *, live_url: str | None = None, api_key: str | None = None,
@@ -497,6 +548,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--set", choices=sorted(SETS) + ["all"], default="samples")
     ap.add_argument("--mode", choices=["agent", "hooks", "live"], default="agent")
     ap.add_argument("--today", default="all", help="YYYY-MM-DD, or 'all' for one run per weekday (fake modes)")
+    ap.add_argument("--llm", choices=["recorded", "off", "live"], default="recorded", help="only for --set llm")
     ap.add_argument("--app-url", help="live mode: base URL of the deployed service")
     ap.add_argument("--limit", type=int, default=0, help="only the first N cases of each set")
     ap.add_argument("--min", type=float, default=0.0, help="exit 1 if accuracy is below this (0-1)")
@@ -504,7 +556,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--verbose", action="store_true", help="print each failing transcript")
     args = ap.parse_args(argv)
 
-    names = sorted(SETS) if args.set == "all" else [args.set]
+    if args.set == "llm" and args.mode != "agent":
+        ap.error("--set llm runs in agent mode only")
+    names = ["edge", "samples"] if args.set == "all" else [args.set]
     cases: list[dict] = []
     for name in names:
         part = load_cases(name)
@@ -513,7 +567,11 @@ def main(argv: list[str] | None = None) -> int:
     days = [datetime.now(IST).date()] if live else days_for(args.today)
 
     if args.mode == "agent":
-        results = asyncio.run(run_all(cases, days))
+        if args.set == "llm" and args.llm == "live":
+            results = asyncio.run(run_live_llm(cases, days))
+        else:
+            replay = recorded_classifier() if args.set == "llm" and args.llm == "recorded" else None
+            results = asyncio.run(run_all(cases, days, classifier=replay))
     else:
         api_key = os.environ.get("TMS_API_KEY") if live else None
         if live and not (api_key and args.app_url):

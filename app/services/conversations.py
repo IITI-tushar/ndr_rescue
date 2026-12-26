@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app import db
 from app.agent import engine as eng
+from app.agent.llm import worth_asking
 from app.agent.runner import TurnResult, make_ctx, run_turn, start_turn, timer_turn
 from app.agent.templates import render
 from app.crypto import decrypt, encrypt, phone_hash
@@ -272,7 +273,16 @@ class Services:
 
     def _classifier(self, conv_id: str):
         async def classify(text: str, ctx: eng.Ctx):
-            res = await self.llm.classify(text, reason=ctx.reason, state=ctx.state, names=(ctx.name,))
+            if not worth_asking(text):
+                return None
+            async with self.engine.connect() as conn:  # one chatty customer must not use up the free tier
+                used = (await conn.execute(sa.select(sa.func.count()).select_from(db.llm_calls).where(
+                    db.llm_calls.c.conversation_id == conv_id))).scalar()
+            if used >= self.settings.llm_max_calls_per_conversation:
+                return None
+            res = await self.llm.classify(text, confirming=ctx.state == eng.AWAIT_CONFIRM, names=(ctx.name,))
+            if not res.called:
+                return res.label
             async with self.engine.begin() as conn:
                 await conn.execute(sa.insert(db.llm_calls).values(
                     conversation_id=conv_id, provider=res.provider, model=res.model, input_tokens=res.input_tokens,

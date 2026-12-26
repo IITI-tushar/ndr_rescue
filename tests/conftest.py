@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import random
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,7 @@ from app.tms import RateLimiter, TMSClient
 from app.tms.fake import FakeTMSState, create_fake_tms
 
 BASE = "http://fake-tms"
+os.environ["LLM_PROVIDER"] = "none"  # a real key in .env must never be spent by the tests
 
 
 class FakeClock:
