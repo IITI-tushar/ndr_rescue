@@ -2,19 +2,22 @@
 
 An AI agent that contacts customers on chat in their own language after a failed cash-on-delivery attempt (an NDR). It fixes what can be fixed (a new slot, a corrected address, paying online) and writes the outcome back to Dellivery's TMS. The design rules out double-booking a courier.
 
-> Status: **Day 4 of 5**. The TMS integration, live NDR intake, the conversation agent (4 languages), write-back with an outbox, the timeline, safety guards, the eval harness, the ops console with human takeover, the metrics, the customer chat page and the one-click demo are done.
+> Status: everything in the brief is built (M1–M6, G1, G2) and so are the bonus features. How it fits together, and why: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Feature status
 | Area | Status |
 |---|---|
-| M1 Discovery note ([docs/discovery.md](docs/discovery.md)) | Draft done |
+| M1 Discovery note ([docs/discovery.md](docs/discovery.md)) | Done |
 | M2 TMS client: rate limit, retries + backoff, pagination, idempotent writes | Done and tested (fake + chaos + live) |
 | M3 Conversation agent: en / Hinglish / Hindi / Tamil, rules NLU + LLM classifier for what the rules miss | Done |
 | M4 Write-back + timeline: outbox before every write, verify on lost response, sweeper | Done |
 | M5 Ops console: login, live list, filters, chat + merged timeline, human takeover, manual actions, metrics | Done |
 | M6 Safety: PII masking (logs + LLM input), promise guard, STOP/opt-out | Done |
 | G1 Eval harness: 300 samples + 91 edge cases + 24 LLM cases, agent / hooks / live modes; ₹ per rescue on the metrics page | Done |
-| G2 Brand config | Day 5 (engine already supports per-brand allowed actions) |
+| G2 Brand config: tone, allowed actions, languages, support contact ([app/brands.yaml](app/brands.yaml)) | Done |
+| Bonus: replies in Hindi and Tamil script | Done |
+| Bonus: pincode serviceability check before an address is written | Done |
+| Bonus: a call to customers who do not reply | Done, as a call in the browser. No phone line is connected |
 
 ## Eval results ([docs/eval_report.md](docs/eval_report.md))
 Grading reads the **TMS state** a conversation leaves behind, not our database.
@@ -22,7 +25,7 @@ Grading reads the **TMS state** a conversation leaves behind, not our database.
 |---|---|
 | 300 samples × 7 weekdays, in-process (`--mode agent`) | 2100/2100 |
 | 91 edge cases × 7 weekdays (`--mode agent`) | 637/637 |
-| samples + edge through the HTTP eval hooks on SQLite (`--mode hooks`) | 2653/2653 |
+| samples + edge × 7 weekdays through the HTTP eval hooks on SQLite (`--mode hooks`) | 2737/2737 |
 | 24 phrasings the rules miss (`--set llm`), rules alone | 0/24 |
 | the same 24 with the real Groq models (prompt tuned on this set; about 9 in 10 on unseen messages for the first model) | 24/24 |
 | first 14 samples, local app against the real sandbox (`--mode live`) | 14/14 |
@@ -59,8 +62,21 @@ Extras that do not change the contract: `GET /api/eval/conversations/<id>` (stat
 - **Poll plus webhook.** New NDRs land on the last page of the TMS list, so a normal poll is 2 calls instead of 40+. The webhook only makes it faster: it is unsigned and drops events, so we take the AWB from it and read the NDR from the TMS.
 - **Only fresh NDRs are messaged** (failed in the last 24 h). Older ones are stored as `backlog` for the desk.
 - **One first message per NDR**, claimed in the same transaction that creates the conversation, even if webhook and poller see it together.
-- **One reminder** after 15 minutes of silence, then a handoff to the desk 30 minutes later. A reply resets the clock; there is never a second reminder.
+- **One reminder** after 15 minutes of silence, one call 30 minutes later, and a handoff to the desk if nobody picks up within a minute. A reply resets the clock; there is never a second reminder or a second call.
 - Only the `TMS_API_KEY` tenant is polled. Eval-hook conversations have no timers, so a slow test is never handed off.
+
+## The call ([app/services/voice.py](app/services/voice.py), `VOICE_CALL_ENABLED`)
+- **It rings on the customer's chat page** and the browser speaks (Hindi and Tamil need a voice installed on the computer; the text is always shown). There is no phone line in the pilot, and the app never dials a number from the sandbox, because it could belong to a real person.
+- **Keys:** 1 to 4 book morning or evening of the next two delivery days, 8 returns the order, 9 asks for a person. The slot is read back and needs a second key before anything is written.
+- **A key press is a chat message with a known meaning.** It uses the same engine, one-write rule, outbox and timeline. A double click cannot confirm a question that was not read out yet.
+- One call per chat, only from 9 am to 9 pm IST. Never for eval-hook chats.
+- **To connect a real phone line,** a provider's webhook has to say the sentences and pass on the keys that `answer` and `press` return.
+
+## Brand rules ([app/brands.yaml](app/brands.yaml), [app/brands.py](app/brands.py))
+- Each brand can set its tone (friendly or formal), what the bot may do by itself, its languages and its support contact. What it leaves out comes from the defaults. A mistake in the file fails the tests and stops the app at startup.
+- **A switched-off action is never offered.** If the customer asks for it anyway, the case goes to the desk. A new slot and an address fix cannot be switched off, because every first message asks for one of them.
+- **A language the brand does not offer** is still understood, and answered in the closest one.
+- The client named no limits, so no real brand has any. `Strict Demo Brand` on `/demo` shows them.
 
 ## Ops console ([app/services/console.py](app/services/console.py), [app/api/ops.py](app/api/ops.py), `/console`)
 - **Login:** one shared password (`OPS_PASSWORD`; without it the console is off) and a signed cookie that lasts 12 hours. Changing the password ends every session. Wrong passwords are limited to 5 per address and 30 overall in 5 minutes. The overall limit matters because an address can be faked; when it trips, nobody can log in for a few minutes, but open sessions keep working.
@@ -92,12 +108,12 @@ Filters: account, day the delivery failed (IST), reason, brand, language. Everyt
 | Contacted within 30 min | from the failed attempt to the first message, as a share of those contacted |
 | Cost per rescue | (messages sent × `WHATSAPP_INR_PER_MSG` + language model cost) ÷ rescued. Hosting is not included. |
 
-- Every message is counted as billed, although WhatsApp may give some free. The default of ₹0.145 is a provider's price for a utility message in India; check the current rate card before quoting it. The pilot's web chat itself costs nothing.
+- Every message is counted as billed, although WhatsApp may give some free. The default of ₹0.145 is a provider's price for a utility message in India. Meta's own rate was reported as ₹0.115 plus 18% GST (about ₹0.136) in December 2026, so the default is slightly too high rather than too low. The pilot's web chat itself costs nothing.
 - Eval runs on the live key are left out. An unconfirmed TMS write counts as "with the desk" until it is confirmed.
 
 ## Demo ([app/services/demo.py](app/services/demo.py), `/demo`)
-- **Start a chat:** pick a reason and a language. The app creates a failed delivery in the real TMS sandbox and shows the customer's chat and the desk side by side. Needs the console login.
-- **Customer stays silent** skips the wait: the first click sends the one reminder, the second hands the case to the desk.
+- **Start a chat:** pick a reason, a language and, if you like, a brand with its own rules. The app creates a failed delivery in the real TMS sandbox and shows the customer's chat and the desk side by side. Needs the console login.
+- **Customer stays silent** skips the wait: the first click sends the one reminder, the second lets the call ring, the third hands the case to the desk.
 - **Simulate 20 customers** replays sample conversations through the same code, in a few minutes. They never use the language model's free quota.
 - Demo chats and simulated customers each get a TMS account of their own, created on first use. They never appear in the live list or numbers, and do not use up the live account's rate limit. In the console and the metrics, pick them under Account.
 
@@ -116,11 +132,11 @@ A WhatsApp-style page behind an unguessable link, in the customer's language. It
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 cp .env.example .env            # fill in TMS_API_KEY; leave DATABASE_URL unset to use SQLite
-.venv/bin/pytest                # unit, chaos, hooks and all 300 samples (offline, ~35 s)
+.venv/bin/pytest                # unit, chaos, hooks and all 300 samples (offline, a minute or two)
 .venv/bin/python -m evals.run --set all                 # samples + edge cases, every weekday
 .venv/bin/python -m evals.run --set all --mode hooks    # same, through the HTTP eval hooks
 .venv/bin/python -m evals.run --set samples --mode live --app-url http://localhost:8000 --limit 14  # real sandbox
-.venv/bin/python -m scripts.deploy_check https://your-app.onrender.com  # after a deploy: login, demo, metrics, webhook
+.venv/bin/python -m scripts.deploy_check https://your-app.onrender.com  # after a deploy: login, demo, call, metrics, webhook
 .venv/bin/python -m scripts.tms_smoke         # live check against the TMS sandbox (~8 requests)
 .venv/bin/uvicorn app.main:app --reload       # http://localhost:8000/healthz
 .venv/bin/uvicorn --factory app.tms.fake:factory --port 8100   # offline fake TMS, key fk_local_dev_key
@@ -144,7 +160,9 @@ app/agent/runner.py     runs the engine against the TMS (pincode checks, writes,
 app/agent/llm.py        masked LLM classifier fallback, cache and quota
 app/services/conversations.py  persistence, outbox, timeline, opt-out registry, sweeper
 app/services/ingest.py  live intake: poller, webhook hints, first contact
-app/services/scheduler.py  no-reply timers: one reminder, then handoff
+app/services/scheduler.py  no-reply timers: one reminder, one call, then handoff
+app/services/voice.py   the call: what it says, which keys work
+app/brands.yaml         per-brand rules, read by app/brands.py
 app/services/console.py  ops console queries, cached TMS shipment reads
 app/services/desk.py    human takeover, staff messages, manual actions
 app/services/metrics.py  the numbers on the metrics page
@@ -159,7 +177,7 @@ app/tms/fake.py         in-memory TMS fake with chaos controls (tests, offline d
 app/safety.py           PII masking (logs, LLM input), promise guard
 app/crypto.py           Fernet encryption for stored keys/phones, phone hash
 evals/                  harness, 300 gold samples, 91 edge cases, 24 LLM cases
-tests/                  unit, engine, templates, chaos, hooks end to end, LLM fallback, intake, console, desk, metrics, demo
+tests/                  unit, engine, templates, chaos, hooks end to end, LLM fallback, intake, console, desk, metrics, demo, call, brands
 docs/                   discovery note, eval report
 ```
 

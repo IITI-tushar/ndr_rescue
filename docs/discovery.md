@@ -5,7 +5,7 @@
 ## 1. Users and stakeholders
 | Who | Need | What they touch |
 |---|---|---|
-| **Customer** (COD buyer) | Get the parcel, or end it quickly, in their own language | WhatsApp-style chat (voice as a fallback) |
+| **Customer** (COD buyer) | Get the parcel, or end it quickly, in their own language | WhatsApp-style chat, and one call if they stay silent |
 | **NDR desk agent** (40 people, Gurugram) | Spend their time only on the cases that need a human | Ops console: queue, conversation, takeover |
 | **Desk lead** (Fatima) | Handle abusive or confused customers, keep the queue moving | Console filters, handoff queue |
 | **Ops head** (Ritu) | Lower RTO, keep brands, know the ₹ cost | Metrics view |
@@ -53,14 +53,14 @@
 **In scope (pilot)**
 - NDR intake (polling plus webhook) and the conversation agent in 4 languages.
 - Outcomes: re-attempt slot, corrected address (with pincode check and landmark), switch to prepaid (the TMS sends the payment link), RTO confirmation, STOP opt-out.
-- One reminder, then a handoff to ops.
+- One reminder, one call (it rings on the chat page in the pilot), then a handoff to ops.
 - Idempotent TMS write-back and a full per-shipment timeline.
 - Ops console with takeover and metrics.
 - Per-brand tone and allowed actions.
 - An eval harness covering the 300 sample conversations.
 
 **Out of scope (explicit)**
-- A production WhatsApp Business account (we use a web chat with the same flow).
+- A production WhatsApp Business account or phone line (we use a web chat with the same flow).
 - Collecting payments ourselves.
 - Changes to the courier app.
 - Pulling in actual delivery outcomes (needed for the re-attempt success metric; a week-2 integration).
@@ -73,8 +73,8 @@
 | **Wrong reschedule** (a misunderstood day) | The bot reads back the absolute date and weekday before writing. One re-attempt per NDR, and later changes go to a human. Every write is in the timeline. |
 | **Double booking** from TMS flakiness | A deterministic idempotency key per intent, retries reuse it, and lost responses are verified by reading the shipment. A chaos test enforces this. |
 | **Legal/PII** | Phones encrypted at rest and masked in logs. The LLM sees only masked text, never addresses. STOP is permanent (local registry plus the TMS opt-out). |
-| **Unauthorised promises** | Replies come only from templates, and outbound messages pass a promise filter. Human agents get the same warning. |
-| Language quality (Tamil, Hindi) | Native-script templates reviewed by a native speaker, and the bot mirrors the customer's language |
+| **Unauthorised promises** | Replies come only from templates, and outbound messages pass a promise filter. It blocks what desk agents type too. |
+| Language quality (Tamil, Hindi) | Short native-script templates that a native speaker signs off before launch, and the bot mirrors the customer's language |
 | "Not ordered" misuse | Ask once (maybe a family member ordered it), then accept the RTO. We don't argue. |
-| Spam perception and abuse | One reminder at most. Abuse gets a polite close and a handoff. |
+| Spam perception and abuse | One reminder and one call at most, never at night. Abuse gets a polite close and a handoff. |
 | TMS load | A client-side limiter keeps us under 30 per minute, and the poller only uses spare capacity |
