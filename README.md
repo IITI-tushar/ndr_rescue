@@ -1,3 +1,10 @@
+## Try it live
+- Demo: https://ndr-rescue-umab.onrender.com/demo
+- Console: https://ndr-rescue-umab.onrender.com/console
+- Password: `ops_password_long_random_string_here_replace_this_with_a_secure_password`
+
+This is a shared demo login, public on purpose for reviewers. It only opens TMS sandbox data and will be changed after the review.
+
 # Dellivery NDR Rescue
 
 An AI agent that contacts customers on chat in their own language after a failed cash-on-delivery attempt (an NDR). It fixes what can be fixed (a new slot, a corrected address, paying online) and writes the outcome back to Dellivery's TMS. The design rules out double-booking a courier.
