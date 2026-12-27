@@ -248,7 +248,7 @@ async def after(w: World, **delta) -> datetime | None:
     return await run_due_timers(w.svc)
 
 
-async def test_one_reminder_then_a_handoff(w: World):
+async def test_one_reminder_one_call_then_a_handoff(w: World):
     conv_id = await open_chat(w)
     assert await after(w, minutes=14) == START + timedelta(minutes=15)
     assert len(await w.bot_messages(conv_id)) == 1
@@ -256,6 +256,9 @@ async def test_one_reminder_then_a_handoff(w: World):
     assert len(await w.bot_messages(conv_id)) == 2
     assert await after(w, minutes=29) == START + timedelta(minutes=45)
     await after(w, minutes=1)
+    assert (await w.rows(db.conversations))[0]["ctx"]["call"] == "ringing"
+    assert await after(w, seconds=59) == START + timedelta(minutes=46)
+    await after(w, seconds=1)
     row = (await w.rows(db.conversations))[0]
     assert row["state"] == engine.HANDOFF and row["attention_reason"] == "no_reply" and row["needs_attention"]
     assert await after(w, days=2) is None
@@ -270,7 +273,8 @@ async def test_a_reply_cancels_the_timer_and_there_is_never_a_second_reminder(w:
     sent = len(await w.bot_messages(conv_id))
     await after(w, minutes=20)  # the old handoff time has passed
     assert (await w.rows(db.conversations))[0]["state"] != engine.HANDOFF
-    await after(w, minutes=10)  # silent for 30 minutes since the bot's question
+    await after(w, minutes=10)  # silent for 30 minutes since the bot's question: the call, which nobody answers
+    await after(w, minutes=1)
     assert (await w.rows(db.conversations))[0]["state"] == engine.HANDOFF
     assert len(await w.bot_messages(conv_id)) == sent
 

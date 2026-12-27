@@ -27,6 +27,7 @@ from app.services.desk import Desk
 from app.services.ingest import Ingestor
 from app.services.metrics import Metrics
 from app.services.scheduler import timers_forever
+from app.services.voice import Voice
 from app.settings import get_settings
 from app.tms import RateLimiter
 
@@ -75,6 +76,7 @@ def _make_lifespan(transport: httpx.AsyncBaseTransport | None, clock):
         app.state.console = Console(app.state.svc)
         app.state.metrics = Metrics(app.state.console)
         app.state.demo = Demo(app.state.svc)
+        app.state.voice = Voice(app.state.svc)
         app.state.desk = Desk(app.state.svc, app.state.console.shipments)
         app.state.login_guard = ops.LoginGuard()
         app.state.chat_guard = chat.ChatGuard()

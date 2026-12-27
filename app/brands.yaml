@@ -1,0 +1,26 @@
+# Per-brand rules for the bot. A brand that is not listed gets the defaults. A change needs a deploy and applies to new chats.
+#
+#   tone             friendly | formal
+#   allowed_actions  what the bot may do by itself. Asked for anything else, it hands the case to the desk.
+#                    reattempt and address_update cannot be switched off: every first message asks for one of them.
+#   languages        en is always needed. A customer who writes in another language is understood, but answered in the
+#                    closest language of the list (Hindi and Hinglish stand in for each other, else English).
+#   support          who a customer is pointed to when the bot stops
+
+defaults:
+  tone: friendly
+  allowed_actions: [reattempt, address_update, prepaid, rto]
+  languages: [en, hinglish, hi, ta]
+  support: Dellivery help desk
+
+brands:
+  # The client named no brand limits, so no real brand has any.
+  Lenskart Lite:
+    tone: formal
+
+  # Not a customer. Pick it on /demo to see the limits work.
+  Strict Demo Brand:
+    tone: formal
+    allowed_actions: [reattempt, address_update]
+    languages: [en, hi]
+    support: the Strict Demo Brand care team

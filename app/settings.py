@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     reminder_after_sec: float = Field(default=900.0, alias="REMINDER_AFTER_SEC")
     handoff_after_sec: float = Field(default=1800.0, alias="HANDOFF_AFTER_SEC")  # after the reminder
 
+    # The one call after an unanswered reminder. In the pilot it rings on the customer's chat page, not on a phone.
+    voice_call_enabled: bool = Field(default=True, alias="VOICE_CALL_ENABLED")
+    call_ring_sec: float = Field(default=60.0, alias="CALL_RING_SEC")
+
     # LLM fallback (classification only, masked input). On when a key is set.
     llm_fallback_enabled: bool = Field(default=True, alias="LLM_FALLBACK_ENABLED")
     llm_provider: str = Field(default="groq", alias="LLM_PROVIDER")  # groq | openai (compatible) | anthropic | none

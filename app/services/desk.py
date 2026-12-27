@@ -147,7 +147,8 @@ class Desk:
             ctx = self.svc._ctx(row)
             ctx.state = eng.RESOLVED if _settled(ctx) else eng.AWAIT_INFO
             ctx.draft = None  # what the bot proposed before is out of date: a "yes" now must not book it
-            ctx.reminded = True  # a person was here, so no automatic reminder; silence brings the case back
+            # a person was here, so no automatic reminder or call; silence brings the case back
+            ctx.reminded, ctx.call = True, "off"
             await self._save(conn, row, ctx, human_takeover=False, needs_attention=False, attention_reason=None,
                              last_bot_at=self.svc.clock())  # the silence counts from now
             await self._log(conn, row, "RELEASE")
@@ -310,7 +311,8 @@ class Desk:
         elif action == "prepaid":
             ctx.payment_mode = "PREPAID_PENDING"
         key, params = plan.reply
-        [text] = self.svc._guard([render(key, ctx.lang, link=(result.response or {}).get("payment_link"), **params)], ctx.lang)
+        [text] = self.svc._guard([render(
+            key, ctx.lang, tone=ctx.tone, link=(result.response or {}).get("payment_link"), **params)], ctx.lang)
         async with self.svc.engine.begin() as conn:
             await self.svc._log_many(conn, row["tenant_id"], row["awb"], row["id"], pending)
             await self._save(conn, row, ctx, outcome=action, resolved_at=row["resolved_at"] or self.svc.clock(),

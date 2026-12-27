@@ -22,6 +22,7 @@ import sqlalchemy as sa
 
 from app import db
 from app.agent import engine as eng
+from app.brands import rules_for
 from app.safety import mask_phones
 from app.services.conversations import TEST_CHANNELS, NotFound, Services
 from app.services.demo import DEMO, SIM
@@ -241,8 +242,8 @@ class Console:
             "first_contact_at": _iso(r["first_contact_at"]), "reminder_sent_at": _iso(r["reminder_sent_at"]),
             "handoff_at": _iso(r["handoff_at"]), "resolved_at": _iso(r["resolved_at"]),
             "shipment": {
-                "awb": r["awb"], "ndr_id": r["ndr_id"], "brand": r["brand"], "reason": r["reason_code"],
-                "courier_remark": r["courier_remark"], "attempt_no": r["attempt_no"],
+                "awb": r["awb"], "ndr_id": r["ndr_id"], "brand": r["brand"], "brand_rules": rules_for(r["brand"]).describe(),
+                "reason": r["reason_code"], "courier_remark": r["courier_remark"], "attempt_no": r["attempt_no"],
                 "attempted_at": _iso(r["attempted_at"]), "customer": r["customer_name"], "phone": r["phone_masked"],
                 "cod_amount": r["cod_amount"],
                 "items": [{"name": i.get("name"), "qty": i.get("qty")} for i in r["goods"] or [] if isinstance(i, dict)],

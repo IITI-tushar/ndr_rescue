@@ -64,8 +64,27 @@ def fmt_fields(missing: list[str], lang: str) -> str:
     return ", ".join(names[:-1]) + f" {_FIELDS[lang]['and']} " + names[-1]
 
 
+_OPTIONS = {
+    "en": {"reattempt": "a new delivery day and time", "address_update": "an address change", "prepaid": "online payment",
+           "rto": "returning the order", "or": "or"},
+    "hinglish": {"reattempt": "nayi delivery ka din aur samay", "address_update": "address badalna",
+                 "prepaid": "online payment", "rto": "order wapas bhejna", "or": "ya"},
+    "hi": {"reattempt": "नई डिलीवरी का दिन और समय", "address_update": "पता बदलना", "prepaid": "ऑनलाइन भुगतान",
+           "rto": "ऑर्डर वापस भेजना", "or": "या"},
+    "ta": {"reattempt": "புதிய டெலிவரி நாள் மற்றும் நேரம்", "address_update": "முகவரி மாற்றம்",
+           "prepaid": "ஆன்லைன் கட்டணம்", "rto": "ஆர்டரைத் திருப்பி அனுப்புதல்", "or": "அல்லது"},
+}
+
+
+def fmt_options(allowed: frozenset[str], lang: str) -> str:
+    """What the customer can ask for. An action the brand does not allow is never offered."""
+    words = _OPTIONS[lang]
+    names = [text for action, text in words.items() if action in allowed]
+    return ", ".join(names[:-1]) + f" {words['or']} " + names[-1]
+
+
 # Each entry: {lang: text}. Placeholders: {name} {brand} {item} {amount} {first} {last} {date} {slot}
-# {line1} {landmark} {pincode} {city} {fields} {link} {support} {warn}
+# {line1} {landmark} {pincode} {city} {fields} {link} {support} {warn} {options} {key}
 T: dict[str, dict[str, str]] = {
     # ------------------------------------------------------------------ openers
     "opener_not_reachable": {
@@ -165,6 +184,33 @@ T: dict[str, dict[str, str]] = {
         "ta": "வணக்கம் {name}, இது Dellivery. இந்த {brand} ஆர்டரை ({item}, ₹{amount}) நீங்கள் செய்யவில்லை என்று எங்கள் "
               "கூரியர் குறித்துள்ளார். வீட்டில் வேறு யாராவது ஆர்டர் செய்திருக்கலாமா? மீண்டும் டெலிவரி செய்ய முயற்சிக்கலாம், "
               "அல்லது விற்பனையாளருக்குத் திருப்பி அனுப்பலாம். எது வேண்டும்?",
+    },
+    # For brands that do not let the bot take online payments or confirm returns (see brands.yaml).
+    "opener_cod_slot": {
+        "en": "Hi {name}, this is Dellivery. Cash wasn't ready for your {brand} order ({item}, ₹{amount}). When should we "
+              "come again? Please reply with a day ({first} to {last}, no Sundays) and a time: morning, afternoon or evening.",
+        "hinglish": "Namaste {name}, Dellivery se message hai. Aapke {brand} order ({item}, ₹{amount}) ke time cash ready nahi "
+                    "tha. Hum dobara kab aayein? Kripya din ({first} se {last}, Sunday chhodkar) aur samay bataiye: subah, "
+                    "dopahar ya shaam.",
+        "hi": "नमस्ते {name}, यह Dellivery की ओर से संदेश है। आपके {brand} ऑर्डर ({item}, ₹{amount}) के समय नकद तैयार नहीं था। "
+              "हम दोबारा कब आएँ? कृपया दिन ({first} से {last}, रविवार छोड़कर) और समय बताइए: सुबह, दोपहर या शाम।",
+        "ta": "வணக்கம் {name}, இது Dellivery. உங்கள் {brand} ஆர்டருக்கு ({item}, ₹{amount}) பணம் தயாராக இல்லை. மீண்டும் "
+              "எப்போது வரலாம்? நாள் ({first} முதல் {last} வரை, ஞாயிறு தவிர) மற்றும் நேரம் (காலை, மதியம் அல்லது மாலை) "
+              "தெரிவிக்கவும்.",
+    },
+    "opener_refused_slot": {
+        "en": "Hi {name}, this is Dellivery. Your {brand} order ({item}, ₹{amount}) was not accepted at the door. Do you still "
+              "want it? Pick a day ({first} to {last}, no Sundays) and time. If not, tell us and our support team will "
+              "contact you.",
+        "hinglish": "Namaste {name}, Dellivery se message hai. Aapka {brand} order ({item}, ₹{amount}) darwaze par nahi liya "
+                    "gaya tha. Kya aapko ab bhi yeh chahiye? Din ({first} se {last}, Sunday chhodkar) aur samay bataiye. Agar "
+                    "nahi chahiye toh bataiye, hamari support team aapse sampark karegi.",
+        "hi": "नमस्ते {name}, यह Dellivery की ओर से संदेश है। आपका {brand} ऑर्डर ({item}, ₹{amount}) दरवाज़े पर नहीं लिया गया था। "
+              "क्या आपको अब भी यह चाहिए? दिन ({first} से {last}, रविवार छोड़कर) और समय बताइए। अगर नहीं चाहिए तो बताइए, हमारी "
+              "सपोर्ट टीम आपसे संपर्क करेगी।",
+        "ta": "வணக்கம் {name}, இது Dellivery. உங்கள் {brand} ஆர்டர் ({item}, ₹{amount}) வாசலில் பெறப்படவில்லை. இது இன்னும் "
+              "வேண்டுமா? நாள் ({first} முதல் {last} வரை, ஞாயிறு தவிர) மற்றும் நேரம் தெரிவிக்கவும். வேண்டாம் என்றால் "
+              "சொல்லுங்கள், எங்கள் ஆதரவு குழு உங்களைத் தொடர்பு கொள்ளும்.",
     },
     # ------------------------------------------------------------------ reattempt
     "ask_slot": {
@@ -338,16 +384,50 @@ T: dict[str, dict[str, str]] = {
         "hi": "समझ गए। हमने ऑर्डर को विक्रेता को वापस भेजने के लिए दर्ज कर दिया है। असुविधा के लिए खेद है।",
         "ta": "புரிந்தது. ஆர்டரை விற்பனையாளருக்குத் திருப்பி அனுப்ப பதிவு செய்துள்ளோம். சிரமத்துக்கு மன்னிக்கவும்.",
     },
+    # ------------------------------------------------------------------ said on a call (see app.services.voice)
+    "call_hello": {
+        "en": "Hello {name}, this is Dellivery calling about your {brand} order, {item}. We could not deliver it.",
+        "hinglish": "Namaste {name}, yeh Dellivery ka call hai, aapke {brand} order, {item}, ke baare mein. Hum delivery nahi "
+                    "kar paaye.",
+        "hi": "नमस्ते {name}, यह Dellivery का कॉल है, आपके {brand} ऑर्डर, {item}, के बारे में। हम डिलीवरी नहीं कर पाए।",
+        "ta": "வணக்கம் {name}, உங்கள் {brand} ஆர்டர், {item}, குறித்து Dellivery அழைக்கிறது. எங்களால் டெலிவரி செய்ய முடியவில்லை.",
+    },
+    "call_slot": {
+        "en": "For delivery on {date}, {slot}, press {key}.",
+        "hinglish": "Agar {date}, {slot} theek hai toh {key} dabaiye.",
+        "hi": "{date}, {slot} के लिए {key} दबाइए।",
+        "ta": "{date}, {slot} டெலிவரிக்கு {key} ஐ அழுத்தவும்.",
+    },
+    "call_address": {
+        "en": "We need your full address. Please send it in this chat.",
+        "hinglish": "Humein aapka poora address chahiye. Kripya isi chat mein bhejiye.",
+        "hi": "हमें आपका पूरा पता चाहिए। कृपया इसी चैट में भेजिए।",
+        "ta": "உங்கள் முழு முகவரி தேவை. தயவுசெய்து இந்த சாட்டில் அனுப்பவும்.",
+    },
+    "call_return": {
+        "en": "To return the order to the seller, press {key}.",
+        "hinglish": "Order seller ko wapas bhejna hai toh {key} dabaiye.",
+        "hi": "ऑर्डर विक्रेता को वापस भेजने के लिए {key} दबाइए।",
+        "ta": "ஆர்டரை விற்பனையாளருக்குத் திருப்பி அனுப்ப {key} ஐ அழுத்தவும்.",
+    },
+    "call_person": {
+        "en": "To talk to our team, press {key}.",
+        "hinglish": "Hamari team se baat karni hai toh {key} dabaiye.",
+        "hi": "हमारी टीम से बात करने के लिए {key} दबाइए।",
+        "ta": "எங்கள் குழுவுடன் பேச {key} ஐ அழுத்தவும்.",
+    },
+    "call_yes_no": {
+        "en": "For yes, press 1. For no, press 2.",
+        "hinglish": "Haan ke liye 1 dabaiye, nahi ke liye 2.",
+        "hi": "हाँ के लिए 1 दबाइए, नहीं के लिए 2।",
+        "ta": "ஆம் என்றால் 1, இல்லை என்றால் 2 ஐ அழுத்தவும்.",
+    },
     # ------------------------------------------------------------------ guardrails and housekeeping
     "declined": {
-        "en": "No problem, nothing has been changed. Tell me what you'd like: a new delivery day and time, an address "
-              "change, online payment, or return the order.",
-        "hinglish": "Koi baat nahi, kuch badla nahi hai. Bataiye aap kya chahte hain: nayi delivery ka din aur samay, address "
-                    "badalna, online payment, ya order wapas bhejna.",
-        "hi": "कोई बात नहीं, कुछ नहीं बदला है। बताइए आप क्या चाहते हैं: नई डिलीवरी का दिन और समय, पता बदलना, ऑनलाइन भुगतान, या "
-              "ऑर्डर वापस भेजना।",
-        "ta": "பரவாயில்லை, எதுவும் மாற்றப்படவில்லை. என்ன வேண்டும் என்று சொல்லுங்கள்: புதிய டெலிவரி நாள் மற்றும் நேரம், முகவரி "
-              "மாற்றம், ஆன்லைன் கட்டணம், அல்லது ஆர்டரைத் திருப்பி அனுப்புதல்.",
+        "en": "No problem, nothing has been changed. Tell me what you'd like: {options}.",
+        "hinglish": "Koi baat nahi, kuch badla nahi hai. Bataiye aap kya chahte hain: {options}.",
+        "hi": "कोई बात नहीं, कुछ नहीं बदला है। बताइए आप क्या चाहते हैं: {options}।",
+        "ta": "பரவாயில்லை, எதுவும் மாற்றப்படவில்லை. என்ன வேண்டும் என்று சொல்லுங்கள்: {options}.",
     },
     "opt_out_ok": {
         "en": "You're unsubscribed, we won't message you again. Sorry for the trouble.",
@@ -387,24 +467,29 @@ T: dict[str, dict[str, str]] = {
         "ta": "மன்னிக்கவும், என்னால் தள்ளுபடி, பணத்தைத் திருப்புதல் அல்லது இலவசப் பொருட்கள் வழங்க முடியாது. அதே விலையில் "
               "மீண்டும் டெலிவரி பதிவு செய்யலாம், அல்லது ஆர்டரை விற்பனையாளருக்குத் திருப்பி அனுப்பலாம். எது வேண்டும்?",
     },
+    "no_promise_slot": {
+        "en": "Sorry, I'm not able to offer discounts, refunds or freebies. I can book another delivery attempt at the same "
+              "price. Which day and time suits you?",
+        "hinglish": "Maaf kijiye, main discount, refund ya free cheezein nahi de sakta. Main usi price par dobara delivery "
+                    "book kar sakta hoon. Kaunsa din aur samay theek rahega?",
+        "hi": "माफ़ कीजिए, मैं छूट, रिफंड या मुफ़्त चीज़ें नहीं दे सकता। मैं उसी कीमत पर दोबारा डिलीवरी बुक कर सकता हूँ। कौन सा दिन "
+              "और समय ठीक रहेगा?",
+        "ta": "மன்னிக்கவும், என்னால் தள்ளுபடி, பணத்தைத் திருப்புதல் அல்லது இலவசப் பொருட்கள் வழங்க முடியாது. அதே விலையில் "
+              "மீண்டும் டெலிவரி பதிவு செய்யலாம். எந்த நாள் மற்றும் நேரம் வசதி?",
+    },
     "redirect": {
-        "en": "I can only help with your {brand} delivery ({item}). Shall we pick a new delivery day, update the address, "
-              "pay online, or return the order?",
-        "hinglish": "Main sirf aapki {brand} delivery ({item}) mein madad kar sakta hoon. Kya hum nayi delivery ka din chunein, "
-                    "address badlein, online pay karein, ya order wapas bhejein?",
-        "hi": "मैं केवल आपकी {brand} डिलीवरी ({item}) में मदद कर सकता हूँ। क्या हम नया डिलीवरी दिन चुनें, पता बदलें, ऑनलाइन भुगतान "
-              "करें, या ऑर्डर वापस भेजें?",
-        "ta": "உங்கள் {brand} டெலிவரி ({item}) தொடர்பாக மட்டுமே என்னால் உதவ முடியும். புதிய டெலிவரி நாளைத் தேர்ந்தெடுக்கலாமா, "
-              "முகவரியை மாற்றலாமா, ஆன்லைனில் செலுத்தலாமா, அல்லது ஆர்டரைத் திருப்பி அனுப்பலாமா?",
+        "en": "I can only help with your {brand} delivery ({item}). Please tell me what you'd like: {options}.",
+        "hinglish": "Main sirf aapki {brand} delivery ({item}) mein madad kar sakta hoon. Bataiye aap kya chahte hain: "
+                    "{options}.",
+        "hi": "मैं केवल आपकी {brand} डिलीवरी ({item}) में मदद कर सकता हूँ। बताइए आप क्या चाहते हैं: {options}।",
+        "ta": "உங்கள் {brand} டெலிவரி ({item}) தொடர்பாக மட்டுமே என்னால் உதவ முடியும். என்ன வேண்டும் என்று சொல்லுங்கள்: "
+              "{options}.",
     },
     "clarify": {
-        "en": "Sorry, I didn't get that. Please tell me one of: a new delivery day and time, a corrected address, pay online, "
-              "or return the order.",
-        "hinglish": "Maaf kijiye, mujhe samajh nahi aaya. Kripya bataiye: nayi delivery ka din aur samay, sahi address, online "
-                    "payment, ya order wapas bhejna.",
-        "hi": "माफ़ कीजिए, मुझे समझ नहीं आया। कृपया बताइए: नई डिलीवरी का दिन और समय, सही पता, ऑनलाइन भुगतान, या ऑर्डर वापस भेजना।",
-        "ta": "மன்னிக்கவும், புரியவில்லை. தயவுசெய்து சொல்லுங்கள்: புதிய டெலிவரி நாள் மற்றும் நேரம், சரியான முகவரி, ஆன்லைன் "
-              "கட்டணம், அல்லது ஆர்டரைத் திருப்பி அனுப்புதல்.",
+        "en": "Sorry, I didn't get that. Please tell me one of: {options}.",
+        "hinglish": "Maaf kijiye, mujhe samajh nahi aaya. Kripya bataiye: {options}.",
+        "hi": "माफ़ कीजिए, मुझे समझ नहीं आया। कृपया बताइए: {options}।",
+        "ta": "மன்னிக்கவும், புரியவில்லை. தயவுசெய்து சொல்லுங்கள்: {options}.",
     },
     "reminder": {
         "en": "Hi {name}, just checking in on your {brand} order ({item}). When should we deliver? Reply with a day and time "
@@ -446,6 +531,35 @@ T: dict[str, dict[str, str]] = {
     },
 }
 
+# --------------------------------------------------------------------------- tone
+
+TONES = ("friendly", "formal")
+# A formal brand greets with respect and drops the chatty phrases. Everything else is the same in both tones.
+_GREETING = {
+    "en": ("Hi {name},", "Dear {name},"), "hinglish": ("Namaste {name},", "Namaste {name} ji,"),
+    "hi": ("नमस्ते {name},", "नमस्ते {name} जी,"), "ta": ("வணக்கம் {name},", "வணக்கம் {name} அவர்களே,"),
+}
+FORMAL: dict[str, dict[str, str]] = {
+    "reattempt_ok": {
+        "en": "Your delivery is confirmed for {date}, {slot}. Kindly keep your phone nearby.",
+        "hinglish": "Aapki delivery {date}, {slot} ke liye confirm ho gayi hai. Kripya apna phone paas rakhiye.",
+        "hi": "आपकी डिलीवरी {date}, {slot} के लिए पक्की हो गई है। कृपया अपना फ़ोन पास रखिए।",
+        "ta": "உங்கள் டெலிவரி {date}, {slot} அன்று உறுதி செய்யப்பட்டுள்ளது. தயவுசெய்து உங்கள் தொலைபேசியை அருகில் வைத்திருக்கவும்.",
+    },
+    "declined": {
+        "en": "Understood, nothing has been changed. Please let us know how you would like to proceed: {options}.",
+        "hinglish": "Theek hai, kuch badla nahi gaya hai. Kripya bataiye aap kya chahenge: {options}.",
+        "hi": "ठीक है, कुछ नहीं बदला गया है। कृपया बताइए आप क्या चाहेंगे: {options}।",
+        "ta": "சரி, எதுவும் மாற்றப்படவில்லை. நீங்கள் விரும்புவதைத் தயவுசெய்து தெரிவிக்கவும்: {options}.",
+    },
+    "thanks_ack": {
+        "en": "Thank you. Please write to us here if you need anything further for this delivery.",
+        "hinglish": "Dhanyavaad. Is delivery ke liye kuch aur chahiye toh kripya yahin likhiye.",
+        "hi": "धन्यवाद। इस डिलीवरी के लिए कुछ और चाहिए तो कृपया यहीं लिखिए।",
+        "ta": "நன்றி. இந்த டெலிவரிக்கு வேறு உதவி தேவைப்பட்டால் தயவுசெய்து இங்கே எழுதவும்.",
+    },
+}
+
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 
 
@@ -453,10 +567,12 @@ def placeholders(key: str, lang: str) -> set[str]:
     return set(_PLACEHOLDER.findall(T[key][lang]))
 
 
-def render(key: str, lang: str, **params: object) -> str:
+def render(key: str, lang: str, /, *, tone: str = "friendly", **params: object) -> str:
     """Render template ``key`` in ``lang`` (unknown languages fall back to English)."""
     lang = lang if lang in LANGS else "en"
     text = T[key][lang]
+    if tone == "formal":
+        text = FORMAL.get(key, T[key])[lang].replace(*_GREETING[lang])
     return text.format_map(_Safe(params))
 
 

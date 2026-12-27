@@ -11,9 +11,10 @@
     POST /api/ops/conversations/{id}/messages  {"text"}: write to the customer
     POST /api/ops/conversations/{id}/actions   {"action", ...}: reschedule, fix the address, ...
     GET  /api/ops/metrics               the numbers, with the list's filters and a period
+    GET  /api/ops/brands                brands with rules of their own (app/brands.yaml)
     GET  /api/ops/demo                  how far the simulated customers are
     POST /api/ops/demo/chats            {"reason", "language"}: a fresh sandbox NDR and its chat
-    POST /api/ops/demo/chats/{id}/silence    the customer does not answer: reminder, then handoff
+    POST /api/ops/demo/chats/{id}/silence    the customer does not answer: reminder, call, handoff
     POST /api/ops/demo/simulation       {"customers"}
 
 One shared password (``OPS_PASSWORD``; the console is off without it) and a signed, expiring cookie. Every
@@ -35,6 +36,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from app.brands import configured
 from app.crypto import session_token, session_valid
 from app.services.console import STATES
 from app.services.conversations import NotFound, UpstreamUnavailable
@@ -278,10 +280,17 @@ class DemoChat(BaseModel):
     reason: Literal["CUSTOMER_NOT_REACHABLE", "ADDRESS_ISSUE", "COD_NOT_READY", "CUSTOMER_REFUSED",
                     "FUTURE_DELIVERY_REQUESTED"]
     language: Literal[tuple(CUSTOMERS)]
+    brand: Literal[tuple(configured())] | None = None  # None: as the sandbox sends it
 
 
 class Simulation(BaseModel):
     customers: int = Field(20, ge=1, le=50)
+
+
+@api.get("/brands")
+async def brands() -> dict[str, str]:
+    """The brands with rules of their own, and what those are."""
+    return {name: rules.describe() for name, rules in configured().items()}
 
 
 @api.get("/demo")
@@ -292,7 +301,7 @@ async def demo_status(request: Request):
 @api.post("/demo/chats")
 async def demo_chat(body: DemoChat, request: Request) -> dict[str, str]:
     try:
-        return await request.app.state.demo.start(body.reason, body.language)
+        return await request.app.state.demo.start(body.reason, body.language, body.brand)
     except (NotFound, UpstreamUnavailable) as exc:
         raise HTTPException(502, {"message": "The TMS sandbox is not answering. Try again in a minute."}) from exc
 

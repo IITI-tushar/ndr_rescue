@@ -34,9 +34,11 @@ const OUTCOME = {
 };
 const OUTCOME_ASK = { reattempt: "reschedule", address: "new address", prepaid: "payment link", rto: "return to seller" };
 const ATTENTION = {
-  no_reply: "No reply after the reminder", abusive: "Abusive message", customer_asked_human: "Asked for a person",
+  no_reply: "No reply to the reminder", abusive: "Abusive message", customer_asked_human: "Asked for a person",
   pincode_failures: "Pincode failed twice", write_unknown: "TMS write not confirmed", write_failed: "TMS write failed",
   rto_after_reattempt: "Wants a return after booking", reattempt_after_rto: "Wants delivery after a return",
+  "action_not_allowed:prepaid": "Wants to pay online, the brand leaves that to the desk",
+  "action_not_allowed:rto": "Wants a return, the brand leaves that to the desk",
   already_prepaid: "Already prepaid", wrote_after_close: "Wrote again after the case was closed",
 };
 const EVENT = {
@@ -56,6 +58,9 @@ const EVENT = {
   TMS_WRITE_REJECTED: (d) => ["TMS rejected the write", [words(d.action), d.error].filter(Boolean).join(": ")],
   WRITE_REJECTED: (d) => ["Write rejected", [words(d.action), d.code].filter(Boolean).join(": ")],
   REMINDER_SENT: () => ["Reminder sent"],
+  CALL_RINGING: () => ["Calling the customer", "no reply to the reminder"],
+  CALL_ANSWERED: () => ["Customer picked up"],
+  CALL_MISSED: () => ["Call not answered"],
   HANDOFF: (d) => ["Handed to the desk", attentionText(d.reason)],
   OPTED_OUT: () => ["Customer opted out"],
   CLOSED: (d) => ["Closed", words(d.reason)],
@@ -363,6 +368,7 @@ function card(d) {
     ["Address", [a.line1, a.landmark && `near ${a.landmark}`, [a.city, a.pincode].filter(Boolean).join(" ")].filter(Boolean).join(", ")],
     ["Item", s.items.map((i) => (i.qty > 1 ? `${i.qty} × ${i.name}` : i.name)).filter(Boolean).join(", ")],
     ["Courier note", s.courier_remark],
+    ["Brand", [s.brand, s.brand_rules].filter(Boolean).join(": ")],
     ["Failed attempt", s.attempted_at && `No. ${s.attempt_no ?? "?"}, ${day(s.attempted_at)} ${time(s.attempted_at)}`],
     ["Language", LANGUAGE[d.language] || d.language],
     ["Customer's page", d.chat_url && h("a", { href: d.chat_url, target: "_blank", rel: "noopener" }, "Open the chat link")],

@@ -4,13 +4,17 @@
 const POLL_MS = 3000;
 const TEXT = {
   en: { write: "Type a message", send: "Send", retry: "Not sent. Try again", typing: "typing…",
-    out: "You are unsubscribed. We won't message you again.", bad: "This link does not work.", team: "Dellivery team" },
+    out: "You are unsubscribed. We won't message you again.", bad: "This link does not work.", team: "Dellivery team",
+    ringing: "Dellivery is calling", answer: "Answer", decline: "Decline", hangup: "Hang up", close: "Close", lost: "The call was cut off." },
   hinglish: { write: "Message likhiye", send: "Bhejiye", retry: "Nahi gaya. Dobara bhejiye", typing: "likh rahe hain…",
-    out: "Aap unsubscribe ho gaye hain. Hum dobara message nahi karenge.", bad: "Yeh link kaam nahi karta.", team: "Dellivery team" },
+    out: "Aap unsubscribe ho gaye hain. Hum dobara message nahi karenge.", bad: "Yeh link kaam nahi karta.", team: "Dellivery team",
+    ringing: "Dellivery ka call aa raha hai", answer: "Uthaiye", decline: "Kaatiye", hangup: "Call kaatiye", close: "Band kijiye", lost: "Call kat gaya." },
   hi: { write: "संदेश लिखिए", send: "भेजिए", retry: "नहीं गया। दोबारा भेजिए", typing: "लिख रहे हैं…",
-    out: "आपको सूची से हटा दिया गया है। हम दोबारा संदेश नहीं भेजेंगे।", bad: "यह लिंक काम नहीं करता।", team: "Dellivery टीम" },
+    out: "आपको सूची से हटा दिया गया है। हम दोबारा संदेश नहीं भेजेंगे।", bad: "यह लिंक काम नहीं करता।", team: "Dellivery टीम",
+    ringing: "Dellivery का कॉल आ रहा है", answer: "उठाइए", decline: "काटिए", hangup: "कॉल काटिए", close: "बंद कीजिए", lost: "कॉल कट गया।" },
   ta: { write: "செய்தியை எழுதுங்கள்", send: "அனுப்பு", retry: "அனுப்பப்படவில்லை. மீண்டும் முயற்சிக்கவும்", typing: "எழுதுகிறது…",
-    out: "நீங்கள் விலக்கப்பட்டுவிட்டீர்கள். இனி செய்தி அனுப்ப மாட்டோம்.", bad: "இந்த இணைப்பு வேலை செய்யவில்லை.", team: "Dellivery குழு" },
+    out: "நீங்கள் விலக்கப்பட்டுவிட்டீர்கள். இனி செய்தி அனுப்ப மாட்டோம்.", bad: "இந்த இணைப்பு வேலை செய்யவில்லை.", team: "Dellivery குழு",
+    ringing: "Dellivery அழைக்கிறது", answer: "எடுக்கவும்", decline: "நிராகரி", hangup: "அழைப்பை முடி", close: "மூடு", lost: "அழைப்பு துண்டிக்கப்பட்டது." },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -78,6 +82,7 @@ function withLinks(text) {
 
 function draw(toEnd = false) {
   if (!chat) return;
+  drawCall(chat.ringing);
   const state = JSON.stringify([chat, waiting]);
   if (state === drawn) return;
   drawn = state;

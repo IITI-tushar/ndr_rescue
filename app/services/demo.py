@@ -67,7 +67,8 @@ class Demo:
             await self.svc.upsert_tenant(made["api_key"], name=name)
             return made["api_key"]
 
-    async def _open(self, account: str, channel: str, reason: str, language: str, city: str | None = None) -> str:
+    async def _open(self, account: str, channel: str, reason: str, language: str, city: str | None = None,
+                    brand: str | None = None) -> str:
         """A new sandbox NDR, and the bot's first message to its customer. Returns the chat's id."""
         api_key = await self._account(account)
         preferred, home, names = CUSTOMERS[language]
@@ -80,20 +81,23 @@ class Demo:
         finally:
             if self.svc.http is None:
                 await tms.aclose()
+        if brand:  # the sandbox gives every new NDR the same brand, whatever is asked for
+            ndr = {**ndr, "brand": brand}
         conv_id, _ = await self.svc.start_conversation(api_key, ndr["awb"], channel=channel, source=channel, ndr=ndr)
         return conv_id
 
     # ------------------------------------------------------------------ one chat, played by a person
 
-    async def start(self, reason: str, language: str) -> dict[str, str]:
-        conv_id = await self._open(DEMO, "demo", reason, language)
+    async def start(self, reason: str, language: str, brand: str | None = None) -> dict[str, str]:
+        conv_id = await self._open(DEMO, "demo", reason, language, brand=brand)
         c = db.conversations
         async with self.svc.engine.connect() as conn:
             row = (await conn.execute(sa.select(c.c.tenant_id, c.c.chat_token).where(c.c.id == conv_id))).one()
         return {"id": conv_id, "tenant": row.tenant_id, "chat_url": f"/chat/{row.chat_token}"}
 
     async def skip_wait(self, conv_id: str) -> str:
-        """The customer stays silent: do now what the timer would do later. ``reminder``, ``handoff`` or ``nothing``."""
+        """The customer stays silent: do now what the timer would do later. ``reminder``, ``call``, ``handoff`` or
+        ``nothing``."""
         c = db.conversations
         async with self.svc.engine.connect() as conn:
             channel = (await conn.execute(sa.select(c.c.channel).where(c.c.id == conv_id))).scalar()
@@ -102,8 +106,8 @@ class Demo:
         if not await self.svc.run_timer(conv_id, skip_wait=True):
             return "nothing"
         async with self.svc.engine.connect() as conn:
-            handed = (await conn.execute(sa.select(c.c.handoff_at).where(c.c.id == conv_id))).scalar()
-        return "handoff" if handed else "reminder"
+            row = (await conn.execute(sa.select(c.c.handoff_at, c.c.ctx).where(c.c.id == conv_id))).one()
+        return "handoff" if row.handoff_at else "call" if row.ctx.get("call") == "ringing" else "reminder"
 
     # ------------------------------------------------------------------ simulated customers
 

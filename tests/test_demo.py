@@ -81,10 +81,10 @@ async def test_one_stop_does_not_silence_the_next_demo(desk: Desk):
     assert r.status_code == 409  # but whoever said STOP stays opted out
 
 
-async def test_skipping_the_wait_reminds_once_then_hands_over(desk: Desk):
+async def test_skipping_the_wait_reminds_once_calls_once_then_hands_over(desk: Desk):
     chat = await start(desk)
-    results = [(await desk.http.post(f"/api/ops/demo/chats/{chat['id']}/silence")).json()["result"] for _ in range(3)]
-    assert results == ["reminder", "handoff", "nothing"]
+    results = [(await desk.http.post(f"/api/ops/demo/chats/{chat['id']}/silence")).json()["result"] for _ in range(4)]
+    assert results == ["reminder", "call", "handoff", "nothing"]
     body = (await desk.http.get(f"/api/ops/conversations/{chat['id']}")).json()
     assert body["state"] == "HANDOFF" and body["attention_reason"] == "no_reply" and len(body["messages"]) == 2
     booked = await start(desk)

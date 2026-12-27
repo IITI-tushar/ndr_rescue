@@ -43,7 +43,8 @@ async def story(desk: Desk) -> dict[str, str]:
     await desk.post(who["booked_returned"], "case", do="take_over")
     assert await desk.act(who["booked_returned"], "rto", reason="customer called") == "done"
     silent = (await desk.row(who["silent"]))["id"]
-    assert await desk.svc.run_timer(silent, skip_wait=True) and await desk.svc.run_timer(silent, skip_wait=True)
+    for _ in ("reminder", "call", "desk"):
+        assert await desk.svc.run_timer(silent, skip_wait=True)
     assert not await desk.svc.run_timer(silent, skip_wait=True)
     return who
 

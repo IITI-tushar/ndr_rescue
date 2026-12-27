@@ -10,7 +10,7 @@ States::
     START ─opener─▶ AWAIT_INFO ─(complete, valid request)─▶ AWAIT_CONFIRM ─yes─▶ [write] ─▶ RESOLVED
     any state: STOP → OPTED_OUT · abuse → CLOSED · human request / guard hit → HANDOFF
     the desk takes over → HUMAN: the bot is silent, but STOP still opts the customer out
-    no reply: reminder once, then HANDOFF (see ``remind`` and ``time_out``)
+    no reply: reminder once, one call, then HANDOFF (see ``remind``, ``ring`` and ``time_out``)
 
 Rules that matter (see plan §6):
 * A date is never guessed: day without slot (or slot without day) gets one question.
@@ -29,7 +29,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from app.agent.nlu import NLU
-from app.agent.templates import fmt_date, fmt_fields, fmt_slot
+from app.agent.templates import fmt_date, fmt_fields, fmt_options, fmt_slot
 
 # States
 START, AWAIT_INFO, AWAIT_CONFIRM, RESOLVED = "START", "AWAIT_INFO", "AWAIT_CONFIRM", "RESOLVED"
@@ -71,7 +71,11 @@ class Ctx:
     done: set[str] = field(default_factory=set)  # write actions already completed for this NDR
     pin_fails: int = 0
     reminded: bool = False
+    call: str = ""  # "" (not yet) | ringing | answered | missed | off (a person was here, so no automatic call)
+    # The brand's rules when the chat started (see app.brands)
     allowed: frozenset[str] = ALL_ACTIONS
+    tone: str = "friendly"
+    languages: list[str] = field(default_factory=lambda: ["en", "hinglish", "hi", "ta"])
     facts: dict[str, Any] = field(default_factory=dict)  # {"pin": {"411021": {"valid":..,"serviceable":..}}}
 
     @property
@@ -97,6 +101,8 @@ class Ctx:
         self.state, self.lang, self.draft, self.pin_fails = d.state, d.lang, d.draft, d.pin_fails
         if d.reminded:
             self.reminded = True
+        if d.call:
+            self.call = d.call
 
 
 @dataclass
@@ -124,6 +130,7 @@ class Decision:
     attention: str | None = None  # why a human should look (shown in the console)
     unknown: bool = False  # nothing matched: the caller may try the LLM classifier, then re-decide
     reminded: bool = False
+    call: str | None = None  # the new Ctx.call
 
     @property
     def keys(self) -> list[str]:
@@ -185,7 +192,9 @@ def opener(ctx: Ctx) -> Decision:
         key = ("opener_address_landmark" if "landmark" in remark
                else "opener_address_pin" if "pincode" in remark else "opener_address_house")
     elif reason == "COD_NOT_READY":
-        key = "opener_cod"
+        key = "opener_cod" if "prepaid" in ctx.allowed else "opener_cod_slot"
+    elif reason == "CUSTOMER_REFUSED" and "rto" not in ctx.allowed:
+        key = "opener_refused_slot"
     elif reason == "CUSTOMER_REFUSED":
         key = "opener_refused_not_ordered" if "not ordered" in remark or "didn" in remark else "opener_refused_door"
     else:
@@ -213,12 +222,25 @@ def remind(ctx: Ctx) -> Decision:
                     events=[("REMINDER_SENT", {})])
 
 
+def ring(ctx: Ctx) -> Decision:
+    """The reminder got no answer: one call. What the caller says and which keys work is in app.services.voice."""
+    return Decision(state=ctx.state, lang=ctx.lang, draft=ctx.draft, pin_fails=ctx.pin_fails, call="ringing",
+                    events=[("CALL_RINGING", {})])
+
+
+def proposal(ctx: Ctx) -> Reply:
+    """The question that is waiting for a yes, to say it again on a call."""
+    return _propose(ctx, NLU(text="", lang=ctx.lang), copy.deepcopy(ctx.draft) or {}, ctx.pin_fails).replies[0]
+
+
 def time_out(ctx: Ctx) -> Decision:
-    """The reminder got no answer either: hand over to the ops desk (no message to the customer)."""
+    """No answer to the reminder or the call either: hand over to the ops desk (no message to the customer)."""
     if ctx.state in SILENT_STATES:
         return Decision(state=ctx.state, lang=ctx.lang, draft=ctx.draft, pin_fails=ctx.pin_fails)
-    return Decision(state=HANDOFF, lang=ctx.lang, draft=ctx.draft, pin_fails=ctx.pin_fails,
-                    attention="no_reply", events=[("HANDOFF", {"reason": "no_reply"})])
+    missed = ctx.call == "ringing"
+    return Decision(state=HANDOFF, lang=ctx.lang, draft=ctx.draft, pin_fails=ctx.pin_fails, attention="no_reply",
+                    call="missed" if missed else None,
+                    events=[*([("CALL_MISSED", {})] if missed else []), ("HANDOFF", {"reason": "no_reply"})])
 
 
 # --------------------------------------------------------------------------- decide
@@ -256,13 +278,13 @@ def decide(ctx: Ctx, n: NLU) -> Decision:
     # 4. Discount / refund / freebie: never promise, offer re-attempt or return instead.
     if n.money:
         state = AWAIT_INFO if ctx.state == START else ctx.state
-        return Decision(state=state, **base, replies=[Reply("no_promise")], events=[("INTENT", {"intent": "no_promise"})])
+        return Decision(state=state, **base, replies=[Reply("no_promise" if "rto" in ctx.allowed else "no_promise_slot")],
+                        events=[("INTENT", {"intent": "no_promise"})])
 
     # 5. Off topic: steer back.
     if n.offtopic:
         state = AWAIT_INFO if ctx.state == START else ctx.state
-        return Decision(state=state, **base, replies=[Reply("redirect", {"brand": ctx.brand, "item": ctx.item})],
-                        events=[("INTENT", {"intent": "redirect"})])
+        return Decision(state=state, **base, replies=[_redirect(ctx, lang)], events=[("INTENT", {"intent": "redirect"})])
 
     if ctx.state == AWAIT_CONFIRM:
         return _on_confirm_turn(ctx, n)
@@ -327,7 +349,7 @@ def _guard(ctx: Ctx, n: NLU, wanted: list[str], draft: dict[str, Any]) -> Decisi
     """One write per action per NDR, nothing after RTO, only the brand's allowed actions."""
     for act in wanted:
         if act not in ctx.allowed:
-            return _handoff(ctx, n, f"action_not_allowed:{act}")
+            return _handoff(ctx, n, f"action_not_allowed:{act}", key="handoff")
         if act in ctx.done:
             return _handoff(ctx, n, f"change_after_{act}")
     scheduled = "reattempt" in ctx.done or ctx.shipment_status == "REATTEMPT_SCHEDULED"
@@ -368,10 +390,18 @@ def _no_info(ctx: Ctx, n: NLU) -> Decision:
     if n.yes or n.thanks:  # "Haan chahiye" with nothing else: they want it, we need the day and slot
         return Decision(state=state, **base, replies=[Reply("ask_day_and_slot", _range_params_for(ctx, n.lang))])
     if n.question:
-        return Decision(state=state, **base, replies=[Reply("redirect", {"brand": ctx.brand, "item": ctx.item})],
-                        unknown=True, events=[("INTENT", {"intent": "unclear_question"})])
-    return Decision(state=state, **base, replies=[Reply("clarify")], unknown=True,
+        return Decision(state=state, **base, replies=[_redirect(ctx, n.lang)], unknown=True,
+                        events=[("INTENT", {"intent": "unclear_question"})])
+    return Decision(state=state, **base, replies=[Reply("clarify", _options(ctx, n.lang))], unknown=True,
                     events=[("INTENT", {"intent": "unclear"})])
+
+
+def _options(ctx: Ctx, lang: str) -> dict[str, str]:
+    return {"options": fmt_options(ctx.allowed, lang)}
+
+
+def _redirect(ctx: Ctx, lang: str) -> Reply:
+    return Reply("redirect", {"brand": ctx.brand, "item": ctx.item, **_options(ctx, lang)})
 
 
 def _range_params_for(ctx: Ctx, lang: str) -> dict[str, str]:
@@ -515,7 +545,7 @@ def _on_confirm_turn(ctx: Ctx, n: NLU) -> Decision:
 
     if n.no and not n.yes or (n.no and n.yes):
         return Decision(state=AWAIT_INFO, lang=n.lang, draft=None, pin_fails=ctx.pin_fails,
-                        replies=[Reply("declined")], events=[("INTENT", {"intent": "declined"})])
+                        replies=[Reply("declined", _options(ctx, n.lang))], events=[("INTENT", {"intent": "declined"})])
     if n.yes or n.strong_confirm:
         return _commit(ctx, n, draft)
     # Neither yes nor no: say the proposal again instead of guessing.

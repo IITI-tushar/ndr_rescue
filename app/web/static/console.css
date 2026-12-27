@@ -147,6 +147,11 @@ a { color: var(--brand); }
 .retry { display: block; margin: 4px 0 0 auto; color: var(--bad); font-size: 13px; padding: 3px 8px; }
 .customer .write { padding: 10px 12px; background: var(--sheet); border-top: 1px solid var(--line); }
 .customer .primary { padding: 8px 16px; }
+.call { padding: 14px 16px; background: var(--sheet); border-bottom: 1px solid var(--line); display: grid; gap: 6px; max-height: 70%; overflow-y: auto; }
+.call[hidden] { display: none; }
+.keys { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.keys .primary { margin: 0; }
+.keys .key { min-width: 48px; font-size: 18px; font-weight: 600; }
 .closed { padding: 14px 16px; text-align: center; color: var(--soft); background: var(--sheet); border-top: 1px solid var(--line); }
 .closed[hidden] { display: none; }
 

@@ -9,12 +9,14 @@
 <link rel="stylesheet" href="/static/console.css">
 <script src="/static/dom.js" defer></script>
 <script src="/static/chat.js" defer></script>
+<script src="/static/call.js" defer></script>
 </head>
 <body class="customer">
 <header class="shop">
   <h1>Dellivery</h1>
   <p id="order"></p>
 </header>
+<section id="call" class="call" role="dialog" aria-label="Dellivery" hidden></section>
 <main id="log" class="log lines-box" role="log" aria-live="polite" tabindex="0" aria-label="Chat"><div></div></main>
 <form id="write" class="write" hidden>
   <textarea id="text" rows="1" maxlength="1000" autocomplete="off"></textarea>

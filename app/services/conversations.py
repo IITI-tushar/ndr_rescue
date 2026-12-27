@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app import db
 from app.agent import engine as eng
 from app.agent.llm import worth_asking
+from app.agent.nlu import NLU
 from app.agent.runner import TurnResult, make_ctx, run_turn, start_turn, timer_turn
 from app.agent.templates import render
 from app.crypto import decrypt, encrypt, phone_hash
@@ -62,6 +63,7 @@ class AlreadyContacted(Exception):
     """Someone else (webhook, poller, eval hook, another process) already opened this NDR's conversation."""
 
 
+CALL_HOURS = (9, 21)
 BACKGROUND_DEADLINE_S = 120.0  # background TMS calls may wait long for a free slot, then still deserve retries
 
 
@@ -188,7 +190,7 @@ class Services:
         phone = customer.get("phone") or ""
         p_hash = phone_hash(phone) if phone else None
 
-        ctx = make_ctx(ndr, shipment, today=today, now_hour=hour, support="Dellivery help desk")
+        ctx = make_ctx(ndr, shipment, today=today, now_hour=hour)
         if suppress_settled is False and ctx.state == eng.SUPPRESSED and not shipment.get("opted_out"):
             ctx.state = eng.START  # eval hooks: talk even if the shipment was already handled
         opted_out = bool(shipment.get("opted_out"))
@@ -309,7 +311,8 @@ class Services:
             ctx.state = eng.HUMAN
         return ctx
 
-    async def handle_message(self, conv_id: str, text: str) -> list[str]:
+    async def handle_message(self, conv_id: str, text: str, *, nlu: NLU | None = None) -> list[str]:
+        """``nlu``: the meaning of a key pressed on a call; ``text`` is then only what the chat shows."""
         async with self.lock(conv_id):
             async with self.engine.connect() as conn:
                 row = await self._load(conn, conv_id)
@@ -323,7 +326,7 @@ class Services:
                            observer=lambda a: pending_events.append(self._attempt_event(a)) if a.idem_key else None)
             try:
                 classifier = self._classifier(conv_id) if self.llm is not None and row["channel"] != "sim" else None
-                result = await run_turn(ctx, tms, awb, ndr_id, text, classifier=classifier)
+                result = await run_turn(ctx, tms, awb, ndr_id, text, classifier=classifier, nlu=nlu)
             finally:
                 if self.http is None:
                     await tms.aclose()
@@ -375,10 +378,12 @@ class Services:
             return None
         reminded = (row["ctx"] or {}).get("reminded")
         s = self.settings
+        if (row["ctx"] or {}).get("call") == "ringing":
+            return last_bot + timedelta(seconds=s.call_ring_sec)
         return last_bot + timedelta(seconds=s.handoff_after_sec if reminded else s.reminder_after_sec)
 
     async def run_timer(self, conv_id: str, *, skip_wait: bool = False) -> bool:
-        """Send the one reminder, or hand over to ops, if that is (still) due. Re-checked under the lock.
+        """Send the one reminder, place the one call, or hand over to ops, if that is (still) due. Re-checked under the lock.
         ``skip_wait``: do it now, for demo and simulated chats."""
         async with self.lock(conv_id):
             async with self.engine.connect() as conn:
@@ -389,9 +394,17 @@ class Services:
             ctx = self._ctx(row)
             # After a long outage a reminder would arrive out of the blue: give the case to a person instead.
             stale = now - as_utc(row["last_bot_at"]) > timedelta(hours=self.settings.contact_max_age_h)
-            result = timer_turn(ctx, "handoff" if ctx.reminded or stale else "reminder")
+            kind = "handoff" if ctx.reminded or stale else "reminder"
+            if kind == "handoff" and not stale and self._may_call(row, ctx, any_time=skip_wait):
+                kind = "call"
+            result = timer_turn(ctx, kind)
             await self._finish(row, ctx, result, [], incoming=None, lang_before=ctx.lang)
             return True
+
+    def _may_call(self, row, ctx: eng.Ctx, *, any_time: bool) -> bool:
+        """One call per chat, and only by day (IST). ``any_time``: someone plays the customer on /demo."""
+        return (self.settings.voice_call_enabled and ctx.call == "" and row["channel"] not in UNTIMED_CHANNELS
+                and (any_time or CALL_HOURS[0] <= ctx.now_hour < CALL_HOURS[1]))
 
     async def _finish(self, row, ctx: eng.Ctx, result: TurnResult, pending: list, *, incoming: str | None,
                       lang_before: str) -> list[str]:
@@ -420,7 +433,7 @@ class Services:
             state=eng.HUMAN if silent else ctx.state, language=ctx.lang, draft=ctx.draft, ctx=ctx.to_json())
         if incoming is not None:
             fields["last_customer_at"] = now
-        if texts:
+        if texts or "call" in result.keys:  # the silence counts from here
             fields["last_bot_at"] = now
         if texts and "reminder" in result.keys:
             fields["reminder_sent_at"] = now

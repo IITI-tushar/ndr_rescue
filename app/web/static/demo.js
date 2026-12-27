@@ -7,8 +7,8 @@ const SIMULATED = 20;
 let chat = null; // the demo chat on screen: {id, tenant, chat_url}
 let timer = 0;
 
-async function call(path, body) {
-  const res = await fetch(`/api/ops/demo${path}`, body === undefined ? { cache: "no-store" } : {
+async function call(path, body, area = "/api/ops/demo") {
+  const res = await fetch(`${area}${path}`, body === undefined ? { cache: "no-store" } : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   }).catch(() => { throw new Error("The server did not answer. Try again."); });
   if (res.status === 401) {
@@ -34,11 +34,13 @@ async function run(button, working, work) {
 
 $("reason").append(...Object.entries(REASON).map(([value, label]) => h("option", { value }, label)));
 $("language").append(...Object.entries(LANGUAGE).map(([value, label]) => h("option", { value }, label)));
+call("/brands", undefined, "/api/ops").then((brands) => $("brand").append(...Object.entries(brands).map(
+  ([name, rules]) => h("option", { value: name }, `${name} (${rules.charAt(0).toLowerCase()}${rules.slice(1)})`))), () => {});
 
 $("start").addEventListener("submit", (event) => {
   event.preventDefault();
   run($("start").querySelector(".primary"), "Creating a delivery in the TMS…", async () => {
-    chat = await call("/chats", { reason: $("reason").value, language: $("language").value });
+    chat = await call("/chats", { reason: $("reason").value, language: $("language").value, brand: $("brand").value || null });
     $("stage").replaceChildren(
       h("iframe", { src: chat.chat_url, title: "The customer's chat" }),
       h("iframe", { src: `/console?${new URLSearchParams({ tenant: chat.tenant, id: chat.id })}`, title: "The desk" }));
@@ -48,8 +50,9 @@ $("start").addEventListener("submit", (event) => {
 });
 
 $("silence").addEventListener("click", () => run($("silence"), "Skipping the wait…", async () => ({
-  reminder: "The one reminder went out. Click again and the case goes to the desk.",
-  handoff: "No answer to the reminder either, so the case is with the desk now.",
+  reminder: "The one reminder went out. Click again for the call.",
+  call: "The bot is calling: answer on the left, with sound on. Nobody picks up for a minute, or one more click, and the case goes to the desk.",
+  handoff: "No answer, so the case is with the desk now.",
   nothing: "The bot is not waiting for this customer, so there is nothing to skip.",
 }[(await call(`/chats/${chat.id}/silence`, {})).result])));
 

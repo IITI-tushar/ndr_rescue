@@ -63,6 +63,14 @@ def detect_language(text: str, current: str = "en") -> str:
     return "en"
 
 
+def closest_language(lang: str, offered: tuple[str, ...] | list[str]) -> str:
+    """``lang`` if the brand offers it, else the other way of writing Hindi, else English."""
+    if lang in offered:
+        return lang
+    other = {"hi": "hinglish", "hinglish": "hi"}.get(lang)
+    return other if other in offered else "en"
+
+
 _CITY_LANG = {
     "chennai": "ta", "coimbatore": "ta",
     "delhi": "hinglish", "lucknow": "hinglish", "patna": "hinglish", "jaipur": "hinglish",

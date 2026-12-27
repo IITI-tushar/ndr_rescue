@@ -388,7 +388,7 @@ async def test_the_chat_link_shows_the_chat_and_nothing_else(desk: Desk):
     assert "script-src 'self'" in page.headers["content-security-policy"] and page.headers["referrer-policy"] == "no-referrer"
     r = await desk.http.get(f"/api{link}")
     assert r.headers["cache-control"] == "no-store"
-    assert set(r.json()) == {"brand", "item", "language", "opted_out", "messages"}
+    assert set(r.json()) == {"brand", "item", "language", "opted_out", "ringing", "messages"}
     for private in (ndr["awb"], ndr["customer"]["phone"], ndr["customer"]["name"], "abusive", "CLOSED"):
         assert private not in r.text
     for bad in ("nope", "x" * 300):
